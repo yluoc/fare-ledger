@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -61,6 +62,20 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 	if err := db.Migrate(ctx, pool); err != nil {
+		return err
+	}
+	// outbox-relay republish -since 15m: repair after Kafka lost records.
+	if len(os.Args) > 1 && os.Args[1] == "republish" {
+		fs := flag.NewFlagSet("republish", flag.ExitOnError)
+		since := fs.Duration("since", 0, "re-send rows published within this window (required)")
+		_ = fs.Parse(os.Args[2:])
+		if *since <= 0 {
+			return errors.New("republish: -since is required")
+		}
+		n, err := outbox.Republish(ctx, pool, time.Now().Add(-*since))
+		if err == nil {
+			log.Info("outbox rows marked for re-sending", "rows", n, "since", *since)
+		}
 		return err
 	}
 

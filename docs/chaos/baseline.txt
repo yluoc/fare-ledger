@@ -1,0 +1,29 @@
+
+chaos verify, run 43e08a5a: PASS
+
+  ok   acknowledged_writes_durable    every call the client saw succeed is in the database with the same values
+  ok   rejections_are_final           a call the server rejected left no trace
+  ok   no_phantom_charges             every charge on the run's wallets belongs to a trip the client attempted
+  ok   no_double_charges              each wallet's ledger balance = funding - captured - open holds + refunds
+  ok   holds_match_open_charges       each hold account holds exactly the open (authorized) charges
+  ok   drivers_paid_exactly           each driver's balance = sum of (fare - commission) over captures - payouts
+  ok   books_balance                  all entries sum to 0 and every transaction sums to 0
+  ok   outbox_drained                 every outbox row was published once the faults stopped
+  ok   projection_matches_ledger      the projector applied every entry exactly once, and nothing that is not in the ledger
+  ok   kafka_has_no_phantom_events    every event on the topic is an entry that exists in the ledger
+  ok   kafka_has_every_entry          every ledger entry is on the topic (none lost by the broker)
+
+  attempts                     65513
+  authorize_ok                 19805
+  charges                      19805
+  charges_left_authorized      0
+  drain_wait_s                 0.045878924
+  kafka_distinct_entries       109285
+  kafka_duplicates             0
+  kafka_records                109285
+  max_outage_ms                0
+  payout_ok                    3557
+  quote_ok                     19805
+  refund_ok                    2541
+  settle_ok                    19805
+  trips                        19805

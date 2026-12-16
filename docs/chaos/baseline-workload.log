@@ -1,0 +1,8 @@
+setup done
+20:10:15 trips=3409 not-completed=0
+20:10:25 trips=6732 not-completed=0
+20:10:35 trips=10001 not-completed=0
+20:10:45 trips=13254 not-completed=0
+20:10:55 trips=16525 not-completed=0
+20:11:05 trips=19781 not-completed=0
+workload done: 19805 trips, 0 not completed

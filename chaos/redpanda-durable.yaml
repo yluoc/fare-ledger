@@ -1,0 +1,2 @@
+# Cluster config applied on first start (see docker-compose.yml).
+write_caching_default: "false"

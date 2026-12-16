@@ -1,0 +1,9 @@
+15:13:46 stack up
+15:13:54 replication: standby is sync
+15:13:56 workload running for 60s
+15:14:21 kill redpanda
+15:14:27 start redpanda
+15:14:52 kill redpanda
+15:14:57 start redpanda
+15:14:57 workload done; faults stopped; verifying
+15:15:05 verify exit 0

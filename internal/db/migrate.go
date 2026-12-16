@@ -9,6 +9,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -37,7 +38,7 @@ func MigrateTo(ctx context.Context, pool *pgxpool.Pool, upTo string) error {
 	}
 	defer conn.Release()
 
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, advisoryLockID); err != nil {
+	if err := lock(ctx, conn.Conn()); err != nil {
 		return fmt.Errorf("take migration lock: %w", err)
 	}
 	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, advisoryLockID) //nolint:errcheck
@@ -98,6 +99,29 @@ func MigrateTo(ctx context.Context, pool *pgxpool.Pool, upTo string) error {
 	return nil
 }
 
+// lock takes the migration lock by polling pg_try_advisory_lock rather than
+// blocking in pg_advisory_lock. A blocked statement keeps its snapshot open,
+// and CREATE INDEX CONCURRENTLY in the lock holder waits for every older
+// snapshot to go away: holder and waiter would wait for each other until
+// Postgres cancels one as a deadlock (TestConcurrentMigratorsOnEmptyDatabase).
+// Between polls a waiter holds no snapshot.
+func lock(ctx context.Context, conn *pgx.Conn) error {
+	for {
+		var got bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, advisoryLockID).Scan(&got); err != nil {
+			return err
+		}
+		if got {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // noTxMarker on a migration's first line runs it outside a transaction, one
 // statement at a time. Needed for CREATE INDEX CONCURRENTLY, which builds an
 // index without blocking writes but cannot run in a transaction. Such
@@ -107,6 +131,12 @@ func MigrateTo(ctx context.Context, pool *pgxpool.Pool, upTo string) error {
 const noTxMarker = "-- migrate:no-transaction"
 
 func applyNoTx(ctx context.Context, conn *pgx.Conn, version, body string) error {
+	// A failed concurrent build leaves an INVALID index that IF NOT EXISTS
+	// would then skip forever. Refuse to run (or record) the migration while
+	// one exists; the operator drops it and the migration builds it again.
+	if err := noInvalidIndexes(ctx, conn, version); err != nil {
+		return err
+	}
 	var stmt strings.Builder
 	for _, line := range strings.Split(body, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -125,6 +155,21 @@ func applyNoTx(ctx context.Context, conn *pgx.Conn, version, body string) error 
 	if strings.TrimSpace(stmt.String()) != "" {
 		return fmt.Errorf("migration %s: trailing statement without ';'", version)
 	}
+	if err := noInvalidIndexes(ctx, conn, version); err != nil {
+		return err
+	}
 	_, err := conn.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, version)
 	return err
+}
+
+func noInvalidIndexes(ctx context.Context, conn *pgx.Conn, version string) error {
+	var names []string
+	if err := conn.QueryRow(ctx, `SELECT coalesce(array_agg(indexrelid::regclass::text), '{}')
+		FROM pg_index WHERE NOT indisvalid`).Scan(&names); err != nil {
+		return err
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("migration %s: invalid indexes %v (left by a failed concurrent build); DROP INDEX them and restart", version, names)
+	}
+	return nil
 }

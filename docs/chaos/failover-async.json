@@ -1,0 +1,94 @@
+{
+  "at": "2026-12-16T20:04:12.362472939Z",
+  "run": "4ba41752",
+  "pass": false,
+  "checks": [
+    {
+      "name": "acknowledged_writes_durable",
+      "claim": "every call the client saw succeed is in the database with the same values",
+      "violations": 1431,
+      "examples": [
+        "trip chaos-4ba41752-20-403: capture acked, DB state authorized",
+        "trip chaos-4ba41752-11-408: capture acked, DB state authorized",
+        "trip chaos-4ba41752-22-425: capture acked, DB state authorized",
+        "trip chaos-4ba41752-3-416: void acked, DB state authorized",
+        "refund chaos-4ba41752-17-423-refund: acked 100, DB has 0 (present=false)"
+      ]
+    },
+    {
+      "name": "rejections_are_final",
+      "claim": "a call the server rejected left no trace",
+      "violations": 0
+    },
+    {
+      "name": "no_phantom_charges",
+      "claim": "every charge on the run's wallets belongs to a trip the client attempted",
+      "violations": 0
+    },
+    {
+      "name": "no_double_charges",
+      "claim": "each wallet's ledger balance = funding - captured - open holds + refunds",
+      "violations": 0
+    },
+    {
+      "name": "holds_match_open_charges",
+      "claim": "each hold account holds exactly the open (authorized) charges",
+      "violations": 0
+    },
+    {
+      "name": "drivers_paid_exactly",
+      "claim": "each driver's balance = sum of (fare - commission) over captures - payouts",
+      "violations": 0
+    },
+    {
+      "name": "books_balance",
+      "claim": "all entries sum to 0 and every transaction sums to 0",
+      "violations": 0
+    },
+    {
+      "name": "outbox_drained",
+      "claim": "every outbox row was published once the faults stopped",
+      "violations": 0
+    },
+    {
+      "name": "projection_matches_ledger",
+      "claim": "the projector applied every entry exactly once, and nothing that is not in the ledger",
+      "violations": 2,
+      "examples": [
+        "101 entries never applied by the projector",
+        "82 accounts where projection != ledger"
+      ]
+    },
+    {
+      "name": "kafka_has_no_phantom_events",
+      "claim": "every event on the topic is an entry that exists in the ledger",
+      "violations": 1,
+      "examples": [
+        "17 entry IDs on the topic are not in the ledger"
+      ]
+    },
+    {
+      "name": "kafka_has_every_entry",
+      "claim": "every ledger entry is on the topic (none lost by the broker)",
+      "violations": 0
+    }
+  ],
+  "stats": {
+    "attempts": 91567,
+    "authorize_ok": 27657,
+    "charges": 26239,
+    "charges_left_authorized": 10,
+    "drain_wait_s": 120.267301098,
+    "kafka_distinct_entries": 144787,
+    "kafka_duplicates": 7891,
+    "kafka_records": 152678,
+    "max_outage_ms": 5109,
+    "payout_ok": 4968,
+    "quote_ok": 27657,
+    "refund_ok": 3555,
+    "refund_rejected": 3,
+    "settle_ok": 27646,
+    "settle_rejected": 11,
+    "trips": 27657
+  }
+}

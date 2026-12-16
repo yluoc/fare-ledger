@@ -1,6 +1,6 @@
 # Fare + wallet ledger: design
 
-Status: M1 (ledger core), M2 (outbox relay → Kafka), M3 (fare service + payments) and M4 (scale + tuning) built. Later milestones are planned; they are listed at the end. Measured numbers are in [benchmarks.md](benchmarks.md).
+Status: M1 (ledger core), M2 (outbox relay → Kafka), M3 (fare service + payments), M4 (scale + tuning) and M5 (chaos) built. M6 is planned; it is listed at the end. Measured numbers are in [benchmarks.md](benchmarks.md) and [chaos.md](chaos.md).
 
 ## Goal
 
@@ -84,7 +84,8 @@ One DB transaction, READ COMMITTED:
   the bug.
 - **Process killed mid-transfer.** Nothing is visible until COMMIT, so a crash
   rolls everything back. The client retries with the same key and either gets
-  the committed result or a fresh attempt. M5 tests this with real pod kills.
+  the committed result or a fresh attempt. M5 tested this with SIGKILLs
+  of the services and of Postgres mid-traffic ([chaos.md](chaos.md)).
 
 ### Decisions and trade-offs
 
@@ -130,7 +131,9 @@ So the guarantee is split:
 - **Relay:** at-least-once, never loses an event (the row stays until acked).
 - **Consumers:** idempotent. Each entry has a unique `entry_id`. The projector
   inserts it into `projector_applied_entries` and applies the amount in the
-  same DB transaction, only if that insert was new. Kafka offsets are
+  same DB transaction, only if that insert was new. Since M5 it does this for
+  a whole poll per transaction; one commit per entry couldn't keep up once
+  commits waited for a synchronous standby. Kafka offsets are
   committed after the DB commit, so a crash there replays records, and the
   dedup table absorbs them.
 
@@ -188,6 +191,16 @@ one after the other.
   history. A dedup-only projector with a short topic retention couldn't do it.
   The dedup table grows by one row per entry; a watermark per partition can
   replace it at M4 scale.
+- **"Never loses an event" assumes a durable broker.** M5 showed Redpanda's
+  dev-mode write caching acknowledging records it then lost on SIGKILL. The
+  relay had marked those rows published, so they were gone from Kafka for
+  good. The projector now logs `ErrDataLoss` and keeps consuming instead of
+  crash-looping, and `outbox-relay republish -since <window>` re-sends from
+  the outbox; dedup absorbs the rest. See [chaos.md](chaos.md#3-redpanda-in-dev-mode-loses-acknowledged-records).
+- **`entry_id` is unique only while no commit is ever lost.** After an
+  asynchronous failover the new primary re-issued IDs of lost entries that
+  had already been published, and the projector dropped the new entries as
+  duplicates. That is one more reason replication is synchronous.
 
 ### Schema
 
@@ -410,8 +423,42 @@ first line is `-- migrate:no-transaction` is run one statement at a time,
 outside a transaction, and is recorded only after every statement succeeds.
 Each statement is written to be safe to re-run (`IF NOT EXISTS`/`IF EXISTS`),
 so a crash partway through can simply be retried. A failed concurrent build
-leaves an `INVALID` index behind. `IF NOT EXISTS` would then skip it, so the
-operator must drop it first. That step is manual today.
+leaves an `INVALID` index behind, which `IF NOT EXISTS` would then skip. So a
+no-transaction migration refuses to run, or to record itself, while any
+invalid index exists, and the operator drops it (manual today).
+
+Migrators wait for the lock by polling `pg_try_advisory_lock`, not by
+blocking in `pg_advisory_lock`. A blocked statement holds a snapshot, and a
+concurrent index build waits for older snapshots, so replicas starting
+together on a fresh database deadlocked (found in M5;
+`TestConcurrentMigratorsOnEmptyDatabase`).
+
+## Failure behaviour (M5)
+
+Method, every run and the evidence: [chaos.md](chaos.md). The decisions:
+
+- **Synchronous replication.** With asynchronous replication and a standby
+  3 s behind, a failover lost 1,431 acknowledged operations; with synchronous
+  replication it lost none. Production should run two standbys with
+  `synchronous_standby_names = 'ANY 1 (s1, s2)'`, so one standby can be down
+  without stopping writes.
+- **Fence the old primary.** `target_session_attrs=read-write` finds the new
+  primary, but it would just as happily use an old primary that comes back.
+  A failover manager (Patroni with a leader lock) must make sure the old one
+  only ever rejoins as a standby (`pg_rewind`).
+- **Durable broker for the ledger topic:** RF 3, `acks=all`,
+  `min.insync.replicas=2`, no write caching. The outbox can repair a broker
+  that loses data (`outbox-relay republish`), but only after an operator
+  notices the projector's data-loss alert.
+- **Clients must retry with the same key and the same body.** The harness
+  client does, and across 2,205 retried calls in the passing fault runs
+  nothing was applied twice.
+  Capture and void need no key: they are idempotent by charge state.
+
+What held under every fault, the async runs included: no double charges,
+books balanced, holds equal to open charges, drivers paid exactly. Each of
+these invariants is enforced inside one Postgres transaction, so losing a
+suffix of history leaves an older but consistent ledger.
 
 ## API (M1: JSON over HTTP)
 
@@ -433,5 +480,5 @@ with a different body, 422 insufficient funds.
 | M2 | Outbox relay → Kafka (Redpanda locally), Protobuf + schema registry, shard-locked relay workers (per-account order), projector consumer with dedup by `entry_id` | **done** |
 | M3 | Fare service: versioned pricing rules in Postgres, in-process rule cache refreshed via LISTEN/NOTIFY, Redis for surge and quotes; gRPC + REST gateway; authorize → capture / void → refund, and payouts, on top of the ledger | **done** |
 | M4 | Scale + tuning: seed 50M+ entries, `EXPLAIN ANALYZE` before/after (covering index, monthly partitions, checkpoints); k6/ghz p50/p99 at target QPS with and without cache | **done** |
-| M5 | Chaos: kill pods mid-transfer, duplicate Kafka deliveries, Postgres failover; assert zero double charges | |
+| M5 | Chaos: kill pods mid-transfer, duplicate Kafka deliveries, Postgres failover; assert zero double charges | **done** |
 | M6 | Nightly reconciliation against a simulated processor feed; drift report + auto-filed issue | |

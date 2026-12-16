@@ -1,0 +1,13 @@
+14:49:15 stack up
+14:49:23 replication: standby is sync
+14:49:25 workload running for 60s
+14:49:50 kill redpanda
+14:49:56 start redpanda
+14:50:21 kill redpanda
+14:50:27 start redpanda
+14:50:27 workload done; faults stopped; verifying
+14:51:02 before repair: chaos verify, run f08b17b: FAIL
+14:51:02 projector: 9 data-loss alerts
+14:51:02 repair: outbox-relay republish -since 180s
+{"time":"2026-12-16T19:51:04.292637818Z","level":"INFO","msg":"outbox rows marked for re-sending","rows":160277,"since":180000000000}
+14:51:09 verify exit 0

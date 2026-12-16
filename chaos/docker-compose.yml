@@ -1,0 +1,128 @@
+# The M5 chaos stack: a separate compose project (fareledger-chaos) with its
+# own Postgres primary + streaming standby, Redpanda, Redis and the services,
+# so faults never touch the dev stack. Nothing is published to the host.
+# Driven by chaos/run.sh; see docs/chaos.md.
+
+x-pg: &pg
+  image: postgres:16.16
+  environment:
+    POSTGRES_USER: ledger
+    POSTGRES_PASSWORD: ledger
+    POSTGRES_DB: ledger
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U ledger -d ledger"]
+    interval: 1s
+    timeout: 2s
+    retries: 60
+
+x-app: &app
+  image: golang:1.26
+  user: "${UIDGID:-1000:1000}"
+  working_dir: /src
+  volumes:
+    - ..:/src
+  # Services come back on their own after a crash or a kill, like a pod
+  # under a Deployment would.
+  restart: always
+  environment: &appenv
+    # Both hosts; libpq-style target_session_attrs makes pgx skip the one
+    # that is down or read-only, so after a promotion the services find the
+    # new primary on their next connection.
+    DATABASE_URL: postgres://ledger:ledger@pg-primary:5432,pg-standby:5432/ledger?sslmode=disable&target_session_attrs=read-write&connect_timeout=2
+    KAFKA_BROKERS: redpanda:9092
+    SCHEMA_REGISTRY_URL: http://redpanda:8081
+    REDIS_ADDR: redis:6379
+    LOG_LEVEL: warn
+
+services:
+  pg-primary:
+    <<: *pg
+    command:
+      - postgres
+      - -c
+      - jit=off
+    # Replication starts asynchronous (the Postgres default). run.sh switches
+    # it to synchronous with ALTER SYSTEM once the standby is streaming; set
+    # here, it would also apply to the image's init server, whose CREATE
+    # DATABASE would then wait forever for a standby that doesn't exist yet.
+    volumes:
+      - ./primary-init.sh:/docker-entrypoint-initdb.d/10-replication.sh:ro
+
+  pg-standby:
+    <<: *pg
+    entrypoint: ["/standby-entrypoint.sh"]
+    command: ["-c", "jit=off", "-c", "hot_standby=on"]
+    volumes:
+      - ./standby-entrypoint.sh:/standby-entrypoint.sh:ro
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+
+  redpanda:
+    image: redpandadata/redpanda:v26.3.1
+    # Not --mode=dev-container: that mode answers acks=all before fsync
+    # (--unsafe-bypass-fsync and write_caching_default), so a kill -9 of this
+    # single node loses acknowledged records. The kafka-unsafe scenario turns
+    # both back on to show what that costs (docs/chaos.md).
+    command:
+      - redpanda
+      - start
+      - --smp=1
+      - --memory=1G
+      - --reserve-memory=0M
+      - --overprovisioned
+      - --check=false
+      - --unsafe-bypass-fsync=${KAFKA_BYPASS_FSYNC:-false} # true only with KAFKA_PROFILE=unsafe
+      - --kafka-addr=internal://0.0.0.0:9092
+      - --advertise-kafka-addr=internal://redpanda:9092
+      - --schema-registry-addr=internal://0.0.0.0:8081
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    volumes:
+      - redpanda:/var/lib/redpanda/data
+      - ./redpanda-${KAFKA_PROFILE:-durable}.yaml:/etc/redpanda/.bootstrap.yaml:ro
+
+  redis:
+    image: redis:7.4-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  fared:
+    <<: *app
+    command: ["/src/.cache/bin/fared"]
+    depends_on: &deps
+      pg-standby:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  relay:
+    <<: *app
+    command: ["/src/.cache/bin/outbox-relay"]
+    depends_on: *deps
+
+  projector:
+    <<: *app
+    command: ["/src/.cache/bin/balance-projector"]
+    depends_on: *deps
+
+  # Run on demand: docker compose run --rm harness /src/.cache/bin/chaos ...
+  harness:
+    <<: *app
+    restart: "no"
+    profiles: [harness]
+    environment:
+      <<: *appenv
+      FARE_ADDR: fared:9090
+    depends_on: []
+
+volumes:
+  redpanda:

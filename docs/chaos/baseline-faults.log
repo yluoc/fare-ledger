@@ -1,0 +1,5 @@
+15:09:56 stack up
+15:10:04 replication: standby is sync
+15:10:06 workload running for 60s
+15:11:06 workload done; faults stopped; verifying
+15:11:08 verify exit 0

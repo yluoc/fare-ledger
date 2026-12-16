@@ -1,0 +1,14 @@
+15:11:11 stack up
+15:11:20 replication: standby is sync
+15:11:21 workload running for 60s
+15:11:27 kill -9 relay
+15:11:34 kill -9 relay
+15:11:40 kill -9 fared
+15:11:44 kill -9 fared
+15:11:53 kill -9 fared
+15:12:00 kill -9 fared
+15:12:09 kill -9 fared
+15:12:16 kill -9 fared
+15:12:23 kill -9 fared
+15:12:24 workload done; faults stopped; verifying
+15:12:26 verify exit 0

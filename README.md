@@ -6,7 +6,9 @@ and REST, all on a double-entry wallet ledger in Postgres. Writes are idempotent
 events go to Kafka through a transactional outbox, as Protobuf registered in a
 schema registry.
 
-Design, invariants and trade-offs are in [docs/design.md](docs/design.md).
+Design, invariants and trade-offs are in [docs/design.md](docs/design.md);
+measurements in [docs/benchmarks.md](docs/benchmarks.md) and fault-injection
+results in [docs/chaos.md](docs/chaos.md).
 
 ## Run it
 
@@ -22,6 +24,7 @@ make projector  # consumes it into the balance_projection table
 make maint      # refreshes balance checkpoints for busy accounts every 30 s
 make bench      # 50M-entry database, EXPLAIN ANALYZE before/after (~15 min, ~15 GB disk)
 make loadtest SCENARIO=trips NAME=trips-800 ARGS="RATE=800 DURATION=30s"   # k6; also quotes, quotes_grpc
+make chaos SCENARIO=failover-sync   # fault injection on a primary+standby stack, then invariant checks
 ```
 
 ```sh
@@ -55,6 +58,8 @@ cmd/balance-projector/  Kafka consumer → balance read model
 cmd/ledger-maint/       balance checkpoint refresher
 cmd/ledger-bench/       50M-entry seeder, EXPLAIN ANALYZE runner, partitioning experiment
 loadtest/               k6 scenarios (quotes REST/gRPC, full trips) and runner script
+cmd/chaos/              chaos workload (retrying gRPC client) and invariant verifier
+chaos/                  chaos stack (Postgres primary + standby, Redpanda, services) and fault script
 proto/                  API and event schemas (source of truth; `make proto` regenerates gen/)
 gen/                    generated Go code (committed)
 internal/db/            embedded SQL migrations + advisory-locked runner
@@ -93,6 +98,8 @@ internal/httpapi/       JSON handlers and error → status mapping
 | `TestEntriesSequenceIsUncached` | the entry ID sequence has `CACHE 1`, which the checkpoint argument depends on |
 | `TestRevenueShards` | 12 captures spread over ≥ 3 revenue shards; a refund debits its capture's shard; the summed platform balance matches |
 | `TestDBSourceMatchesCache` | cache-off pricing (straight from Postgres) gives the same rules as the cache |
+| `TestConcurrentMigratorsOnEmptyDatabase` | 4 replicas migrating a new database at once: no deadlock, no invalid index |
+| `TestApplyBatchDeduplicates` | duplicates within one projector batch and across batches each count once |
 | `TestRESTAndGRPCEndToEnd` | the trip flow over REST and gRPC, including HTTP status + reason for each error class |
 
 Mutation checks (each change made on purpose, test seen failing, change reverted):
@@ -105,6 +112,8 @@ Mutation checks (each change made on purpose, test seen failing, change reverted
 | charge row lock (`FOR UPDATE`) removed | refund test: concurrent refunds hit the `refunded ≤ captured` CHECK (the backstop also rolled the money back) |
 | authorize posts to the ledger after committing the charge | atomicity test: failed authorize leaves an orphan charge holding the quote |
 | balance tail reads `id >= last_entry_id` (double-counts one entry) | both checkpoint tests: "balance 217, raw 117" |
+| projector skips its in-batch dedup | batch test: "balance 210 over 4 entries, want 105 over 2" |
+| migrators wait in `pg_advisory_lock` again (pre-M5) | migrator test: "deadlock detected" on 3 of 3 runs, one leaving an invalid index |
 | account lock back to `FOR UPDATE` | in-flight checkpoint test deadlocks (checkpoint FK's `KEY SHARE` waits on the lock) |
 
 ## Numbers
@@ -136,6 +145,15 @@ The new ceiling is about 1,390 trips/s and hasn't been profiled yet.
 and 1.00 / 4.07 without. From 2000/s up, p99 is 17–30 ms either way. That tail
 is outside the handler (server-side p99 is 6 ms) and is still open.
 
+**Chaos** ([docs/chaos.md](docs/chaos.md)): 24 retrying clients run trips
+while services are SIGKILLed, Postgres is frozen or failed over, and Kafka
+is killed. With synchronous replication and a durable broker, every run
+passed every check: no double charges, no lost acknowledgements, books
+balanced, projection equal to the ledger. Asynchronous replication with a
+lagging standby lost 1,431 acknowledged operations in one failover (no
+double charges even then); Redpanda's dev-mode write caching lost 210
+acknowledged events, which the outbox re-sent.
+
 Trade-offs taken: monthly partitioning was measured and rejected (slower on
 every query but statements), BRIN instead of a time B-tree, JIT off, and every
 system account sharded 16 ways (16 probes to read revenue in exchange for
@@ -143,7 +161,7 @@ about 8× the peak trip throughput).
 
 ## Use of AI tools
 
-Claude Code wrote the first versions of M1–M4. They were verified by the
+Claude Code wrote the first versions of M1–M5. They were verified by the
 integration tests above, run against real Postgres and Redpanda with the race
 detector, by the mutation checks, and by manual runs (curl against the API;
 relay and projector binaries against a live outbox; a full trip through
@@ -158,3 +176,13 @@ AI-proposed explanations were tested and rejected: request logging as the
 cause of the quote p99 tail, and a first checkpoint design whose correctness
 argument was wrong (replaced by the one in the design doc, which has a test
 for each of its premises).
+
+For M5, each fix came from a chaos run that failed. The failing run's report
+was kept and the scenario was re-run after the fix. The migration-deadlock test was
+written before the fix and seen failing (3 of 3 runs). The batch-dedup test
+was written after its fix, then checked by removing the in-batch dedup: it
+failed with balances doubled. A harness bug was also caught this way: the
+script restarted the killed primary, so the first failover runs reported
+massive loss even with synchronous replication. It was found by checking
+which node the verifier was actually reading, not by accepting the
+"synchronous replication loses data" conclusion.

@@ -12,7 +12,7 @@ GO ?= docker run --rm --network host --user $(shell id -u):$(shell id -g) \
 	-e SCHEMA_REGISTRY_URL=$(SCHEMA_REGISTRY_URL) -e REDIS_ADDR=$(REDIS_ADDR) \
 	golang:1.26 go
 
-.PHONY: up down test test-unit run fared relay projector maint proto tidy vet bench loadtest
+.PHONY: up down test test-unit run fared relay projector maint proto tidy vet bench loadtest chaos
 
 up:
 	docker compose up -d --wait
@@ -89,3 +89,10 @@ SCENARIO ?= quotes
 NAME ?= $(SCENARIO)
 loadtest: up
 	loadtest/run.sh $(SCENARIO) $(NAME) $(ARGS)
+
+# Fault injection against a separate primary+standby stack (docs/chaos.md).
+# SCENARIO: baseline app-crash db-stall kafka-restart kafka-unsafe
+#           failover-sync failover-async everything
+DURATION ?= 60
+chaos:
+	chaos/run.sh $(SCENARIO) $(DURATION)

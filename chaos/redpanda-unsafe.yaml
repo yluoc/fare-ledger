@@ -1,0 +1,3 @@
+# Cluster config applied on first start: what --mode=dev-container sets.
+# Acks are sent before fsync; used only by the kafka-unsafe scenario.
+write_caching_default: "true"

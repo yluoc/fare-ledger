@@ -1,0 +1,78 @@
+{
+  "at": "2026-12-16T20:11:07.25160611Z",
+  "run": "43e08a5a",
+  "pass": true,
+  "checks": [
+    {
+      "name": "acknowledged_writes_durable",
+      "claim": "every call the client saw succeed is in the database with the same values",
+      "violations": 0
+    },
+    {
+      "name": "rejections_are_final",
+      "claim": "a call the server rejected left no trace",
+      "violations": 0
+    },
+    {
+      "name": "no_phantom_charges",
+      "claim": "every charge on the run's wallets belongs to a trip the client attempted",
+      "violations": 0
+    },
+    {
+      "name": "no_double_charges",
+      "claim": "each wallet's ledger balance = funding - captured - open holds + refunds",
+      "violations": 0
+    },
+    {
+      "name": "holds_match_open_charges",
+      "claim": "each hold account holds exactly the open (authorized) charges",
+      "violations": 0
+    },
+    {
+      "name": "drivers_paid_exactly",
+      "claim": "each driver's balance = sum of (fare - commission) over captures - payouts",
+      "violations": 0
+    },
+    {
+      "name": "books_balance",
+      "claim": "all entries sum to 0 and every transaction sums to 0",
+      "violations": 0
+    },
+    {
+      "name": "outbox_drained",
+      "claim": "every outbox row was published once the faults stopped",
+      "violations": 0
+    },
+    {
+      "name": "projection_matches_ledger",
+      "claim": "the projector applied every entry exactly once, and nothing that is not in the ledger",
+      "violations": 0
+    },
+    {
+      "name": "kafka_has_no_phantom_events",
+      "claim": "every event on the topic is an entry that exists in the ledger",
+      "violations": 0
+    },
+    {
+      "name": "kafka_has_every_entry",
+      "claim": "every ledger entry is on the topic (none lost by the broker)",
+      "violations": 0
+    }
+  ],
+  "stats": {
+    "attempts": 65513,
+    "authorize_ok": 19805,
+    "charges": 19805,
+    "charges_left_authorized": 0,
+    "drain_wait_s": 0.045878924,
+    "kafka_distinct_entries": 109285,
+    "kafka_duplicates": 0,
+    "kafka_records": 109285,
+    "max_outage_ms": 0,
+    "payout_ok": 3557,
+    "quote_ok": 19805,
+    "refund_ok": 2541,
+    "settle_ok": 19805,
+    "trips": 19805
+  }
+}
