@@ -4,3 +4,6 @@
 
 # Benchmark, load-test, chaos and reconciliation output (see Makefile).
 /out/
+
+# Failure files saved by rapid property tests.
+testdata/rapid/
