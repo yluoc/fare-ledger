@@ -59,8 +59,8 @@ lose acknowledged data. The runs below show exactly how much.
 | `kafka_has_every_entry` | every ledger entry reached the topic |
 
 The verifier exits non-zero on any violation and writes
-`docs/chaos/<scenario>.{txt,json}`. The fault timeline is in
-`<scenario>-faults.log`.
+`out/chaos/<scenario>.{txt,json}`. The fault timeline is in
+`out/chaos/<scenario>-faults.log`.
 
 ## Results
 

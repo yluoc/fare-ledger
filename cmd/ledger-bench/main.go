@@ -361,7 +361,7 @@ func explain(ctx context.Context, dsn string, args []string) error {
 	label := fs.String("label", "baseline", "name for this run")
 	table := fs.String("table", "entries", "entries table to query")
 	runs := fs.Int("runs", 9, "measured runs per query (after 2 warm-ups)")
-	outDir := fs.String("out", "docs/bench", "where to write <label>.json")
+	outDir := fs.String("out", "out/bench", "where to write <label>.json")
 	_ = fs.Parse(args)
 
 	return withPool(ctx, dsn, func(pool *pgxpool.Pool) error {

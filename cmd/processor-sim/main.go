@@ -2,10 +2,10 @@
 // one date, from the ledger's processor-facing movements, with
 // discrepancies injected (see internal/recon/procsim).
 //
-//	processor-sim -date 2026-12-15 -dir feeds/
+//	processor-sim -date 2026-12-15 -dir out/recon/feeds
 //
-// writes feeds/settlement-2026-12-15.csv and the answer key
-// feeds/settlement-2026-12-15.truth.json. Env: DATABASE_URL.
+// writes out/recon/feeds/settlement-2026-12-15.csv and the answer key
+// out/recon/feeds/settlement-2026-12-15.truth.json. Env: DATABASE_URL.
 package main
 
 import (
@@ -33,7 +33,7 @@ func main() {
 func run() error {
 	cfg := procsim.Default
 	dateS := flag.String("date", time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly), "settlement date")
-	dir := flag.String("dir", "feeds", "output directory")
+	dir := flag.String("dir", "out/recon/feeds", "output directory")
 	flag.Uint64Var(&cfg.Seed, "seed", cfg.Seed, "injection seed")
 	flag.Float64Var(&cfg.Missing, "missing", cfg.Missing, "rate: never settled")
 	flag.Float64Var(&cfg.Mismatch, "mismatch", cfg.Mismatch, "rate: wrong amount")

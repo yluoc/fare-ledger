@@ -1,12 +1,12 @@
 // Command reconcile runs the nightly reconciliation for one business date
 // (default: yesterday, UTC).
 //
-//	reconcile -date 2026-12-15 -feeds feeds/ -reports reports/
+//	reconcile -date 2026-12-15 -feeds out/recon/feeds -reports out/recon/reports
 //
-// It reads feeds/settlement-<date>.csv, reconciles, writes
-// reports/recon-<date>.{md,json}, and files an issue when something needs a
+// It reads <feeds>/settlement-<date>.csv, reconciles, writes
+// <reports>/recon-<date>.{md,json}, and files an issue when something needs a
 // person: with GITHUB_REPO and GITHUB_TOKEN set, on GitHub; otherwise as a
-// Markdown file in ISSUE_DIR (default reports/issues). Exit status 0 means
+// Markdown file in ISSUE_DIR (default <reports>/issues). Exit status 0 means
 // nothing needs attention, 3 that an issue was filed. Run it from cron or a
 // Kubernetes CronJob after the processor's file lands (docs/reconciliation.md).
 //
@@ -39,8 +39,8 @@ func main() {
 
 func run() (int, error) {
 	dateS := flag.String("date", time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly), "business date")
-	feeds := flag.String("feeds", "feeds", "directory with settlement-<date>.csv")
-	reports := flag.String("reports", "reports", "where to write the report")
+	feeds := flag.String("feeds", "out/recon/feeds", "directory with settlement-<date>.csv")
+	reports := flag.String("reports", "out/recon/reports", "where to write the report")
 	grace := flag.Int("grace", 2, "days an item may wait for its counterpart")
 	stale := flag.Int("stale-after", 7, "days after which an open break is stale")
 	allowOpen := flag.Bool("allow-open-day", false, "reconcile a day that isn't over (demos only)")

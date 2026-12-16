@@ -2,9 +2,5 @@
 /ledgerd
 *.out
 
-# Chaos client logs (tens of MB per run); reports are kept.
-docs/chaos/*-client.jsonl
-
-# Reconciliation inputs/outputs from `make recon` (bench reports are kept in docs/recon).
-/feeds/
-/reports/
+# Benchmark, load-test, chaos and reconciliation output (see Makefile).
+/out/

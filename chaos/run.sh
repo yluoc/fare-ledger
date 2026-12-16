@@ -14,12 +14,12 @@
 #
 # Starts a fresh chaos stack (chaos/docker-compose.yml), runs the workload
 # while injecting the faults, lets the system recover, runs the verifier and
-# tears the stack down (KEEP=1 keeps it). Results: docs/chaos/<scenario>.*
+# tears the stack down (KEEP=1 keeps it). Results: out/chaos/<scenario>.*
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scenario=${1:?scenario}
 duration=${2:-90}
-out=docs/chaos
+out=out/chaos
 mkdir -p "$out"
 export UIDGID="$(id -u):$(id -g)"
 sync=on

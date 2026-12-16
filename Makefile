@@ -5,12 +5,15 @@ REDIS_ADDR ?= localhost:26379
 
 # Go runs in a container, so a local toolchain is optional. If you install Go,
 # run `GO=go make test`.
-GO ?= docker run --rm --network host --user $(shell id -u):$(shell id -g) \
+# Generated output (benchmarks, load tests, chaos runs, reconciliation) goes to
+# out/, which is not committed; the numbers that matter are in docs/.
+RUN = docker run --rm --network host --user $(shell id -u):$(shell id -g) \
 	-v $(CURDIR):/src -w /src \
 	-e HOME=/tmp -e GOMODCACHE=/src/.cache/mod -e GOCACHE=/src/.cache/build \
 	-e DATABASE_URL=$(DATABASE_URL) -e KAFKA_BROKERS=$(KAFKA_BROKERS) \
 	-e SCHEMA_REGISTRY_URL=$(SCHEMA_REGISTRY_URL) -e REDIS_ADDR=$(REDIS_ADDR) \
-	golang:1.26 go
+	golang:1.26
+GO ?= $(RUN) go
 
 .PHONY: up down test test-unit run fared relay projector maint proto tidy vet bench loadtest chaos recon recon-bench
 
@@ -69,7 +72,7 @@ maint: up
 	$(GO) run ./cmd/ledger-maint
 
 # Query benchmarks on a separate 50M-entry database (about 15 minutes; needs
-# ~15 GB of disk). Results: docs/bench/{baseline,tuned,partitioned}.json.
+# ~15 GB of disk). Results: out/bench/{baseline,tuned,partitioned}.json.
 BENCH_DATABASE_URL ?= postgres://ledger:ledger@localhost:55432/ledger_bench?sslmode=disable
 BENCH = docker run --rm --network host --user $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src \
 	-e BENCH_DATABASE_URL=$(BENCH_DATABASE_URL) golang:1.26 /src/.cache/bin/ledger-bench
@@ -97,13 +100,21 @@ DURATION ?= 60
 chaos:
 	chaos/run.sh $(SCENARIO) $(DURATION)
 
-# Nightly reconciliation (docs/reconciliation.md) for DATE (default yesterday)
-# against feeds/settlement-DATE.csv; `processor-sim` can write that file.
+# Nightly reconciliation (docs/reconciliation.md) for DATE (default
+# yesterday), against a settlement file from the processor simulator.
+# The binaries run directly: `go run` would turn reconcile's exit status 3
+# ("issue filed") into a failure.
 DATE ?= $(shell date -u -d yesterday +%F)
+RECON_OUT ?= out/recon
 recon: up
-	$(GO) run ./cmd/processor-sim -date $(DATE) -dir feeds
-	$(GO) run ./cmd/reconcile -date $(DATE) -feeds feeds -reports reports
+	$(GO) build -o .cache/bin/ ./cmd/reconcile ./cmd/processor-sim
+	$(RUN) .cache/bin/processor-sim -date $(DATE) -dir $(RECON_OUT)/feeds
+	$(RUN) .cache/bin/reconcile -date $(DATE) -feeds $(RECON_OUT)/feeds -reports $(RECON_OUT)/reports; \
+		rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 3 ]
 
-# Reconcile the last 6 days of the 50M benchmark database.
+# Reconcile the last 6 complete days of the 50M benchmark database (make bench).
 recon-bench:
-	recon/bench.sh
+	for i in 6 5 4 3 2 1; do \
+		$(MAKE) --no-print-directory recon DATE=$$(date -u -d "$$i days ago" +%F) \
+			DATABASE_URL=$(BENCH_DATABASE_URL) RECON_OUT=out/recon-bench || exit 1; \
+	done

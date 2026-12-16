@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: loadtest/run.sh <scenario> <name> [KEY=VALUE ...]
 #   scenario: quotes | quotes_grpc | trips
-#   name:     results go to docs/bench/load/<name>.json
+#   name:     results go to out/load/<name>.json
 #   KEY=VALUE pairs go to k6 (RATE, DURATION, ...); PRICING_CACHE and LOG_LEVEL also go to fared.
 #   SAVE_LOGS=<file> in the environment keeps fared's log.
 # Builds the binaries, starts ledgerd and fared on the Docker host network
@@ -41,7 +41,7 @@ for _ in $(seq 60); do
   sleep 1
 done
 
-mkdir -p docs/bench/load
+mkdir -p out/load
 docker run --rm --network host --user "$uid" -v "$PWD/loadtest":/scripts:ro \
-  -v "$PWD/docs/bench/load":/out -e NAME="$name" "${k6env[@]}" \
+  -v "$PWD/out/load":/out -e NAME="$name" "${k6env[@]}" \
   grafana/k6:latest run --quiet "/scripts/$scenario.js"

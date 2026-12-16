@@ -1,7 +1,7 @@
 # Benchmarks (M4)
 
-All numbers below come from files in [docs/bench/](bench/), produced by
-`make bench` and `make loadtest`. Medians and percentiles are as measured, not
+All numbers below were produced by `make bench` and `make loadtest` (raw
+output goes to `out/`, which is not committed). Medians and percentiles are as measured, not
 rounded in the service's favour.
 
 ## Setup
@@ -180,7 +180,7 @@ be CPU rather than locking.
 ## Reproducing
 
 ```sh
-make bench                                                   # ~15 min, ~15 GB disk; writes docs/bench/*.json
+make bench                                                   # ~15 min, ~15 GB disk; writes out/bench/*.json
 make loadtest SCENARIO=quotes NAME=quotes-cache-on-1000 ARGS="RATE=1000 DURATION=30s"
 make loadtest SCENARIO=quotes NAME=quotes-cache-off-1000 ARGS="RATE=1000 DURATION=30s PRICING_CACHE=off"
 make loadtest SCENARIO=trips  NAME=trips-800            ARGS="RATE=800 DURATION=30s LOG_LEVEL=warn"

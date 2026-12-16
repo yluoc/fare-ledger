@@ -1,6 +1,11 @@
 # Fare + wallet ledger: design
 
-Status: M1 (ledger core), M2 (outbox relay → Kafka), M3 (fare service + payments), M4 (scale + tuning), M5 (chaos) and M6 (reconciliation) built. Measured numbers are in [benchmarks.md](benchmarks.md), [chaos.md](chaos.md) and [reconciliation.md](reconciliation.md).
+This document records the design, the invariants and the decisions behind
+them. Measurements are in [benchmarks.md](benchmarks.md), fault-injection
+results in [chaos.md](chaos.md) and reconciliation in
+[reconciliation.md](reconciliation.md). M1–M6 are the build milestones:
+ledger core, outbox → Kafka, fare service + payments, scale and tuning,
+chaos, reconciliation.
 
 ## Goal
 
@@ -339,24 +344,12 @@ HTTP and includes the reason in the body.
 
 ## Scale and tuning (M4)
 
-Full method and numbers: [benchmarks.md](benchmarks.md). This section records
-the decisions and the correctness arguments behind them.
-
-### What changed
-
-| Change | Why | Result at 50M entries |
-|---|---|---|
-| `entries (account_id, id) INCLUDE (amount)` replaces `entries (account_id)` | index-only balance tails and "recent activity" in entry order | recent activity 37 → 0.03 ms |
-| `balance_checkpoints` + `ledger-maint` | a balance no longer sums an account's whole history | `platform_revenue` balance 1,272 → 0.02 ms |
-| BRIN on `entries.created_at`, `transactions.created_at` | time-range scans (reconciliation) without a B-tree on every write | daily totals 859 → 51 ms |
-| `jit=off` | JIT added ~4 ms to a 0.02 ms query | |
-| account lock `FOR NO KEY UPDATE` | see below | |
-| 16 shards per platform account | the single revenue row capped trips at ~170/s | 800 trips/s at p99 ~21 ms |
-| monthly partitioning | measured, **not adopted**: slower for every query except monthly statements | |
-
-Accepted regression: a driver's monthly statement went from 0.04 to 0.97 ms
-(the planner now combines the covering index with BRIN). It is not on a hot
-path.
+Numbers and method: [benchmarks.md](benchmarks.md). In short: a covering
+index `entries (account_id, id) INCLUDE (amount)`, balance checkpoints, BRIN
+on `created_at`, `jit=off`, account locks taken `FOR NO KEY UPDATE`, and every
+system account sharded 16 ways. Monthly partitioning was measured and **not
+adopted** (slower for every query except monthly statements). This section
+records the correctness arguments.
 
 ### Balance checkpoints
 
@@ -494,14 +487,3 @@ Details and evidence: [reconciliation.md](reconciliation.md). The decisions:
 
 Errors: 400 invalid / currency mismatch, 404 unknown account, 409 key reused
 with a different body, 422 insufficient funds.
-
-## Milestones
-
-| | Scope | Status |
-|---|---|---|
-| M1 | Ledger core: schema, idempotent posting, outbox table, HTTP API, correctness + property tests | **done** |
-| M2 | Outbox relay → Kafka (Redpanda locally), Protobuf + schema registry, shard-locked relay workers (per-account order), projector consumer with dedup by `entry_id` | **done** |
-| M3 | Fare service: versioned pricing rules in Postgres, in-process rule cache refreshed via LISTEN/NOTIFY, Redis for surge and quotes; gRPC + REST gateway; authorize → capture / void → refund, and payouts, on top of the ledger | **done** |
-| M4 | Scale + tuning: seed 50M+ entries, `EXPLAIN ANALYZE` before/after (covering index, monthly partitions, checkpoints); k6/ghz p50/p99 at target QPS with and without cache | **done** |
-| M5 | Chaos: kill pods mid-transfer, duplicate Kafka deliveries, Postgres failover; assert zero double charges | **done** |
-| M6 | Nightly reconciliation against a simulated processor feed; drift report + auto-filed issue | **done** |

@@ -1,8 +1,0 @@
-15:03:01 stack up
-15:03:09 replication: standby is async
-15:03:11 workload running for 60s
-15:03:31 pause pg-standby (replication lag)
-15:03:34 kill -9 pg-primary
-15:03:37 old primary fenced; pg-standby promoted
-15:04:11 workload done; faults stopped; verifying
-15:06:13 verify exit 1

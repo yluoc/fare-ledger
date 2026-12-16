@@ -56,7 +56,7 @@ row implies for the clearing account:
    an item just waits as *pending*. A break stays open, and is reported as
    *stale* after 7 days, until a later run matches it. The fix is a
    correcting ledger entry with the right key, never an edit to these tables.
-3. **Report** ([example](recon/bench/recon-2026-12-15.md)):
+3. **Report** (written to `out/recon/reports/recon-<date>.md`):
    - counts and net amounts per state and break type;
    - new, stale and resolved breaks;
    - drift, and ledger integrity checks.
@@ -140,7 +140,8 @@ Results:
   and `books_sum_to_zero` ~1 s (a full scan of 50M rows). The rest is
   loading and matching.
 
-Reports and the filed issues are in [docs/recon/bench](recon/bench).
+`make recon-bench` reproduces this run; reports and filed issues go to
+`out/recon-bench/`.
 
 ## Scheduling
 
