@@ -1,4 +1,4 @@
-# Local dependencies. Redis and Redpanda are added in the milestones that use them.
+# Local dependencies. Redis is added in the milestone that uses it.
 services:
   postgres:
     image: postgres:16.16
@@ -16,5 +16,29 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
+  # Kafka API + schema registry in one process. Ports are off the defaults
+  # (9092/19092, 8081/18081) to avoid clashing with other local stacks.
+  redpanda:
+    image: redpandadata/redpanda:v26.3.1
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:29092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:29092
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:28081
+    ports:
+      - "29092:29092"
+      - "28081:28081"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    volumes:
+      - redpanda:/var/lib/redpanda/data
+
 volumes:
   pgdata:
+  redpanda:

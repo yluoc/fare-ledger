@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package ledger.v1;
+
+option go_package = "fareledger/gen/ledger/v1;ledgerv1";
+
+// EntryPosted is published once per ledger entry (at least once on the wire;
+// consumers deduplicate by entry_id). Kafka key: account_id, so all events of
+// one account are ordered on one partition.
+//
+// Evolution rules (subject compatibility BACKWARD): add fields with new
+// numbers; never renumber, retype or reuse a field number - reserve it.
+message EntryPosted {
+  // Ledger entry ID: unique, and increasing per account in commit order.
+  int64 entry_id = 1;
+  string transaction_id = 2;
+  string idempotency_key = 3;
+  // Transfer kind, e.g. "topup", "fare".
+  string kind = 4;
+  string account_id = 5;
+  // Signed minor units (cents). Positive increases the account's balance.
+  int64 amount = 6;
+  string currency = 7;
+  int64 posted_at_unix_micros = 8;
+}

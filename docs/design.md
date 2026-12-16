@@ -1,6 +1,6 @@
 # Fare + wallet ledger: design
 
-Status: M1 (ledger core) built. Later milestones are planned; they are listed at the end.
+Status: M1 (ledger core) and M2 (outbox relay → Kafka) built. Later milestones are planned; they are listed at the end.
 
 ## Goal
 
@@ -104,6 +104,98 @@ One DB transaction, READ COMMITTED:
   ordering, which is what consumers of a balance feed need. A transaction-level
   event can be added beside it if a consumer needs the whole transfer at once.
 
+## Event publishing (M2)
+
+```
+ledger.Post ──(same DB tx)──▶ outbox ──relay workers──▶ Kafka ledger.entry_posted ──▶ balance-projector ──▶ balance_projection
+                                          (shard locks)    key = account_id                 (dedup by entry_id)
+                                                           Protobuf, schema registry
+```
+
+### Delivery guarantee: at-least-once on the wire, exactly-once in effect
+
+The relay marks a row published only after Kafka acknowledged it. If it dies
+between the ack and the DB commit, the row is still pending and is sent again.
+No setting removes that window. Kafka's idempotent producer only dedups
+retries within one producer session. Kafka transactions can't commit
+atomically with a Postgres transaction.
+
+So the guarantee is split:
+
+- **Relay:** at-least-once, never loses an event (the row stays until acked).
+- **Consumers:** idempotent. Each entry has a unique `entry_id`. The projector
+  inserts it into `projector_applied_entries` and applies the amount in the
+  same DB transaction, only if that insert was new. Kafka offsets are
+  committed after the DB commit, so a crash there replays records, and the
+  dedup table absorbs them.
+
+`TestCrashAfterProduceIsAbsorbedByProjector` injects the crash
+(`Config.AfterProduce` returns an error after the ack). The topic ends up with
+every event twice, and the projection still equals the ledger. With the dedup
+check removed, that test fails: balances come out doubled.
+
+### Ordering: shard locks, not row-level SKIP LOCKED
+
+Consumers of an account's feed need its events in order. Kafka gives order per
+partition, and the record key (account ID) maps an account to one partition.
+The relay must also *send* them in order.
+
+The usual multi-worker outbox pattern, `SELECT … FOR UPDATE SKIP LOCKED LIMIT n`,
+breaks this. Worker A takes rows 1–25 and worker B takes 26–50. Both can hold
+events for the same account, and B can finish first. That failure was measured,
+not assumed: with the relay switched to row-level SKIP LOCKED,
+`TestRelayPreservesPerAccountOrder` fails (e.g. "entry 4931 after 5226").
+
+Instead, each outbox row has a stored `shard` = hash(partition key) mod 16
+(migration 0002). A worker publishes a shard only inside a transaction holding
+`pg_try_advisory_xact_lock(class, shard)`. It takes the oldest pending rows
+of that shard, produces them, marks them, and commits. Then the next worker can
+take the shard. So:
+
+- one account → one shard → one publisher at a time → outbox order;
+- 16 shards spread across any number of workers. A worker that can't get a
+  shard's lock skips it (the shard-level equivalent of SKIP LOCKED).
+
+Per-account order of outbox IDs matches commit order, because `Post` locks the
+account rows. Two transactions touching one account insert their outbox rows
+one after the other.
+
+### Trade-offs
+
+- **A DB transaction stays open across the Kafka produce** (milliseconds
+  locally). It holds only the shard's advisory lock, not ledger rows, so
+  `Post` is never blocked by the relay. Shard count caps relay parallelism at
+  16. Raising it means a migration, since the modulus is in the generated
+  column.
+- **A bad row blocks its shard.** If a row can't be encoded, the relay errors
+  on that shard every pass instead of skipping the row. Skipping would make
+  every consumer's view of that account silently wrong. A blocked shard shows
+  up as growing outbox lag (logged every 10 s now; a Prometheus alert in
+  Project 3).
+- **Published rows are kept** (`published_at` set) for audit and debugging. A
+  retention job that deletes rows older than N days is still to do.
+- **Polling, not LISTEN/NOTIFY.** An idle relay polls every 100 ms. A NOTIFY
+  from `Post` would cut idle latency and load; it's an easy follow-up.
+- **The projector is a read model, not a second ledger.** It lives in the same
+  Postgres for convenience; in production it would be the consuming service's
+  own store. It can be rebuilt from Kafka by truncating both projector tables
+  and resetting the consumer group. That works because the topic is the full
+  history. A dedup-only projector with a short topic retention couldn't do it.
+  The dedup table grows by one row per entry; a watermark per partition can
+  replace it at M4 scale.
+
+### Schema
+
+`proto/ledger/v1/events.proto` is the contract. The `.proto` text is embedded
+in the binaries and registered under `<topic>-value` (TopicNameStrategy) at
+startup. Every message carries the Confluent wire header (magic byte, schema
+ID, message index), so any Confluent-compatible consumer can decode it. With
+the subject at BACKWARD compatibility, the registry rejects retyping a field
+(`int64 amount` → `string`) and accepts adding one. That is checked by
+`TestSchemaRegistryRejectsBreakingChange`. Times are `int64` Unix micros rather
+than `google.protobuf.Timestamp`, so the registered schema has no imports to
+resolve.
+
 ## API (M1: JSON over HTTP)
 
 | Method | Path | Notes |
@@ -121,7 +213,7 @@ with a different body, 422 insufficient funds.
 | | Scope | Status |
 |---|---|---|
 | M1 | Ledger core: schema, idempotent posting, outbox table, HTTP API, correctness + property tests | **done** |
-| M2 | Outbox relay → Kafka (Redpanda locally), Protobuf + schema registry, `FOR UPDATE SKIP LOCKED` relay workers, consumer dedup by `entry_id` | |
+| M2 | Outbox relay → Kafka (Redpanda locally), Protobuf + schema registry, shard-locked relay workers (per-account order), projector consumer with dedup by `entry_id` | **done** |
 | M3 | Fare service: versioned pricing rules in Postgres, in-process rule cache refreshed via LISTEN/NOTIFY, Redis for promo/rider state; gRPC + REST gateway; charge → capture → refund / payout state machine on top of the ledger | |
 | M4 | Scale + tuning: seed 50M+ entries, `EXPLAIN ANALYZE` before/after (covering index, monthly partitions, checkpoints); k6/ghz p50/p99 at target QPS with and without cache | |
 | M5 | Chaos: kill pods mid-transfer, duplicate Kafka deliveries, Postgres failover; assert zero double charges | |
