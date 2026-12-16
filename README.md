@@ -7,8 +7,9 @@ events go to Kafka through a transactional outbox, as Protobuf registered in a
 schema registry.
 
 Design, invariants and trade-offs are in [docs/design.md](docs/design.md);
-measurements in [docs/benchmarks.md](docs/benchmarks.md) and fault-injection
-results in [docs/chaos.md](docs/chaos.md).
+measurements in [docs/benchmarks.md](docs/benchmarks.md), fault-injection
+results in [docs/chaos.md](docs/chaos.md) and reconciliation in
+[docs/reconciliation.md](docs/reconciliation.md).
 
 ## Run it
 
@@ -25,6 +26,8 @@ make maint      # refreshes balance checkpoints for busy accounts every 30 s
 make bench      # 50M-entry database, EXPLAIN ANALYZE before/after (~15 min, ~15 GB disk)
 make loadtest SCENARIO=trips NAME=trips-800 ARGS="RATE=800 DURATION=30s"   # k6; also quotes, quotes_grpc
 make chaos SCENARIO=failover-sync   # fault injection on a primary+standby stack, then invariant checks
+make recon DATE=2026-12-15          # simulated settlement file + nightly reconciliation; report in reports/
+make recon-bench                    # reconcile 6 days of the 50M benchmark database
 ```
 
 ```sh
@@ -60,6 +63,9 @@ cmd/ledger-bench/       50M-entry seeder, EXPLAIN ANALYZE runner, partitioning e
 loadtest/               k6 scenarios (quotes REST/gRPC, full trips) and runner script
 cmd/chaos/              chaos workload (retrying gRPC client) and invariant verifier
 chaos/                  chaos stack (Postgres primary + standby, Redpanda, services) and fault script
+cmd/reconcile/          nightly reconciliation job (report, drift, issue filing)
+cmd/processor-sim/      simulated processor settlement files with an answer key
+internal/recon/         loading, matching, report, issue filers (GitHub, file)
 proto/                  API and event schemas (source of truth; `make proto` regenerates gen/)
 gen/                    generated Go code (committed)
 internal/db/            embedded SQL migrations + advisory-locked runner
@@ -100,6 +106,8 @@ internal/httpapi/       JSON handlers and error → status mapping
 | `TestDBSourceMatchesCache` | cache-off pricing (straight from Postgres) gives the same rules as the cache |
 | `TestConcurrentMigratorsOnEmptyDatabase` | 4 replicas migrating a new database at once: no deadlock, no invalid index |
 | `TestApplyBatchDeduplicates` | duplicates within one projector batch and across batches each count once |
+| `TestMatchFindsExactlyWhatWasInjected` | property test: reconciliation finds exactly the discrepancies the simulated processor injected; late settlements never become breaks |
+| `TestJobAcrossDays` | the nightly job over 4 days on a fresh DB: breaks = answer key, load gap 0, re-runs change and file nothing, a booked chargeback closes its break |
 | `TestRESTAndGRPCEndToEnd` | the trip flow over REST and gRPC, including HTTP status + reason for each error class |
 
 Mutation checks (each change made on purpose, test seen failing, change reverted):
@@ -113,6 +121,7 @@ Mutation checks (each change made on purpose, test seen failing, change reverted
 | authorize posts to the ledger after committing the charge | atomicity test: failed authorize leaves an orphan charge holding the quote |
 | balance tail reads `id >= last_entry_id` (double-counts one entry) | both checkpoint tests: "balance 217, raw 117" |
 | projector skips its in-batch dedup | batch test: "balance 210 over 4 entries, want 105 over 2" |
+| matcher stops flagging a second row for an already-matched key | reconciliation property test: "injected k-0-10 duplicate_in_processor not found" |
 | migrators wait in `pg_advisory_lock` again (pre-M5) | migrator test: "deadlock detected" on 3 of 3 runs, one leaving an invalid index |
 | account lock back to `FOR UPDATE` | in-flight checkpoint test deadlocks (checkpoint FK's `KEY SHARE` waits on the lock) |
 
@@ -154,6 +163,11 @@ lagging standby lost 1,431 acknowledged operations in one failover (no
 double charges even then); Redpanda's dev-mode write caching lost 210
 acknowledged events, which the outbox re-sent.
 
+**Reconciliation** ([docs/reconciliation.md](docs/reconciliation.md)): six
+nights of the 50M-entry database (~15,200 processor movements a day, ~2.4%
+with injected discrepancies). It found all 311 injected breaks with no false
+positives, in ~3 s a night.
+
 Trade-offs taken: monthly partitioning was measured and rejected (slower on
 every query but statements), BRIN instead of a time B-tree, JIT off, and every
 system account sharded 16 ways (16 probes to read revenue in exchange for
@@ -161,7 +175,7 @@ about 8× the peak trip throughput).
 
 ## Use of AI tools
 
-Claude Code wrote the first versions of M1–M5. They were verified by the
+Claude Code wrote the first versions of M1–M6. They were verified by the
 integration tests above, run against real Postgres and Redpanda with the race
 detector, by the mutation checks, and by manual runs (curl against the API;
 relay and projector binaries against a live outbox; a full trip through
@@ -186,3 +200,11 @@ script restarted the killed primary, so the first failover runs reported
 massive loss even with synchronous replication. It was found by checking
 which node the verifier was actually reading, not by accepting the
 "synchronous replication loses data" conclusion.
+
+For M6, correctness is measured against an answer key rather than judged by
+reading the code. The simulated processor records every discrepancy it
+injects, and the tests and the 50M run compare the job's breaks against it.
+Reading the first benchmark night's output also exposed a gap that the
+tests had not covered: late settlements from before the first reconciled day
+would have become false breaks. That led to the cutover rule; the 311/311
+result is from the run after it.

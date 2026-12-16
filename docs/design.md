@@ -1,6 +1,6 @@
 # Fare + wallet ledger: design
 
-Status: M1 (ledger core), M2 (outbox relay → Kafka), M3 (fare service + payments), M4 (scale + tuning) and M5 (chaos) built. M6 is planned; it is listed at the end. Measured numbers are in [benchmarks.md](benchmarks.md) and [chaos.md](chaos.md).
+Status: M1 (ledger core), M2 (outbox relay → Kafka), M3 (fare service + payments), M4 (scale + tuning), M5 (chaos) and M6 (reconciliation) built. Measured numbers are in [benchmarks.md](benchmarks.md), [chaos.md](chaos.md) and [reconciliation.md](reconciliation.md).
 
 ## Goal
 
@@ -460,6 +460,29 @@ books balanced, holds equal to open charges, drivers paid exactly. Each of
 these invariants is enforced inside one Postgres transaction, so losing a
 suffix of history leaves an older but consistent ledger.
 
+## Reconciliation (M6)
+
+Details and evidence: [reconciliation.md](reconciliation.md). The decisions:
+
+- **Reconcile the clearing account, not wallets.** The processor only sees
+  money crossing the platform boundary: top-ups and payouts. Those are
+  exactly the entries on `processor_clearing`. Everything else is internal
+  and covered by the ledger's own invariants, which the same run re-checks.
+- **The idempotency key is the shared reference.** It already identifies a
+  request uniquely and is sent to the processor as the merchant reference,
+  so matching needs no extra mapping table.
+- **Breaks are state, not a daily diff.** Items stay open across runs until
+  matched. A day-late settlement waits within a grace period and then
+  resolves itself, and a real discrepancy is reported every day (stale after
+  7) until a correcting entry closes it. The ledger is never edited to make
+  the two sides agree.
+- **An independent load check.** Drift is explained by unmatched items by
+  construction, so it can't catch a loading bug. The load gap (ledger total
+  from `entries` minus loaded items) can.
+- **A simulator with an answer key, not hand-made fixtures.** Tests require
+  the job to find exactly the injected discrepancies, at random rates, and
+  on the 50M-entry database.
+
 ## API (M1: JSON over HTTP)
 
 | Method | Path | Notes |
@@ -481,4 +504,4 @@ with a different body, 422 insufficient funds.
 | M3 | Fare service: versioned pricing rules in Postgres, in-process rule cache refreshed via LISTEN/NOTIFY, Redis for surge and quotes; gRPC + REST gateway; authorize → capture / void → refund, and payouts, on top of the ledger | **done** |
 | M4 | Scale + tuning: seed 50M+ entries, `EXPLAIN ANALYZE` before/after (covering index, monthly partitions, checkpoints); k6/ghz p50/p99 at target QPS with and without cache | **done** |
 | M5 | Chaos: kill pods mid-transfer, duplicate Kafka deliveries, Postgres failover; assert zero double charges | **done** |
-| M6 | Nightly reconciliation against a simulated processor feed; drift report + auto-filed issue | |
+| M6 | Nightly reconciliation against a simulated processor feed; drift report + auto-filed issue | **done** |

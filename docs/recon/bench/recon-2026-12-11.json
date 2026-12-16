@@ -1,0 +1,549 @@
+{
+  "date": "2026-12-11T00:00:00Z",
+  "loaded": {
+    "ledger_movements": 15222,
+    "feed_rows": 15222,
+    "pre_cutover_rows": 0,
+    "ledger_query_ms": 363
+  },
+  "changed": 30390,
+  "matched_items": 60134,
+  "pending": {
+    "count": 375,
+    "amount": -2188935
+  },
+  "breaks": {
+    "amount_mismatch": {
+      "count": 54,
+      "amount": -2776
+    },
+    "duplicate_in_processor": {
+      "count": 38,
+      "amount": 231393
+    },
+    "unbooked_chargeback": {
+      "count": 14,
+      "amount": -173224
+    }
+  },
+  "new_breaks": [
+    {
+      "id": 30849,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18266845",
+      "amount": -14452,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 33514,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18275740",
+      "amount": 18930,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 34126,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18277780",
+      "amount": 8355,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 34599,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18279345",
+      "amount": -12168,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 37224,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18288102",
+      "amount": -3420,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 38670,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18292922",
+      "amount": -11660,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 39534,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18295802",
+      "amount": -6896,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 40846,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18300180",
+      "amount": 15870,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 41476,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18302280",
+      "amount": 21595,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 41723,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18303101",
+      "amount": -10096,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 42485,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18305641",
+      "amount": -12144,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 43246,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18308180",
+      "amount": 5890,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 43707,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18309705",
+      "amount": -12768,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 44135,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18311141",
+      "amount": -16440,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 44297,
+      "type": "amount_mismatch",
+      "side": "ledger",
+      "key": "seed:18311681",
+      "amount": -5680,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 46354,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18266845",
+      "amount": -14584,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 46415,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18267061",
+      "amount": -9632,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 47694,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18271422",
+      "amount": -11336,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 47843,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18271924",
+      "amount": -14468,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 47932,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18272224",
+      "amount": -14648,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 48695,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18274824",
+      "amount": -11044,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 48959,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18275740",
+      "amount": 19204,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 49259,
+      "type": "unbooked_chargeback",
+      "side": "processor",
+      "key": "chargeback:pt_8a6eddd5a575e270",
+      "amount": 16924,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 49312,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18276941",
+      "amount": -10816,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 49561,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18277780",
+      "amount": 8827,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 49568,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18277800",
+      "amount": 15740,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 49648,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18278064",
+      "amount": -13248,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 49706,
+      "type": "unbooked_chargeback",
+      "side": "processor",
+      "key": "chargeback:pt_c1a38060e941a5a9",
+      "amount": 17564,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 50025,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18279345",
+      "amount": -11689,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 50149,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18279765",
+      "amount": -10020,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 50205,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18279960",
+      "amount": 10055,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 51009,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18282703",
+      "amount": -17428,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 51523,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18284460",
+      "amount": 10445,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 51712,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18285100",
+      "amount": 16405,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 52492,
+      "type": "unbooked_chargeback",
+      "side": "processor",
+      "key": "chargeback:pt_56cbb97e75ea9922",
+      "amount": 9104,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 52594,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18288102",
+      "amount": -3902,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 52888,
+      "type": "unbooked_chargeback",
+      "side": "processor",
+      "key": "chargeback:pt_ca819bd1f1682bca",
+      "amount": 17068,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 53999,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18292922",
+      "amount": -11529,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 54048,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18293083",
+      "amount": -12248,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 54666,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18295181",
+      "amount": -15900,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 54851,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18295802",
+      "amount": -6643,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 56139,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18300180",
+      "amount": 15823,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 56758,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18302280",
+      "amount": 21925,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 57002,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18303101",
+      "amount": -9973,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 57127,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18303522",
+      "amount": -18672,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 57625,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18305220",
+      "amount": 15930,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 57749,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18305641",
+      "amount": -12454,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 58053,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18306663",
+      "amount": -12756,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 58494,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18308180",
+      "amount": 5639,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 58946,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18309705",
+      "amount": -12665,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 59366,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18311141",
+      "amount": -16780,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 59526,
+      "type": "amount_mismatch",
+      "side": "processor",
+      "key": "seed:18311681",
+      "amount": -5441,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 59655,
+      "type": "duplicate_in_processor",
+      "side": "processor",
+      "key": "seed:18312105",
+      "amount": -8176,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    },
+    {
+      "id": 60196,
+      "type": "unbooked_chargeback",
+      "side": "processor",
+      "key": "chargeback:pt_7042387b76a1d8ae",
+      "amount": 10448,
+      "currency": "USD",
+      "since": "2026-12-11T00:00:00Z"
+    }
+  ],
+  "stale_breaks": [],
+  "resolved_today": 0,
+  "drift": {
+    "from": "2026-12-10T00:00:00Z",
+    "ledger_total": -206929583,
+    "processor_total": -204796041,
+    "drift": -2133542,
+    "from_pending": -2188935,
+    "from_breaks": 55393,
+    "load_gap": 0
+  },
+  "integrity": [
+    {
+      "name": "day_transactions_balanced",
+      "ok": true,
+      "detail": "0 unbalanced transactions posted that day",
+      "ms": 39
+    },
+    {
+      "name": "books_sum_to_zero",
+      "ok": true,
+      "detail": "all entries sum to 0",
+      "ms": 1162
+    },
+    {
+      "name": "checkpoints_match_entries",
+      "ok": true,
+      "detail": "0 of 20 sampled checkpoints disagree with their entries",
+      "ms": 31
+    }
+  ],
+  "issue_ref": "docs/recon/bench/issues/reconciliation-2026-12-11--54-new-breaks.md"
+}

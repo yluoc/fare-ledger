@@ -12,7 +12,7 @@ GO ?= docker run --rm --network host --user $(shell id -u):$(shell id -g) \
 	-e SCHEMA_REGISTRY_URL=$(SCHEMA_REGISTRY_URL) -e REDIS_ADDR=$(REDIS_ADDR) \
 	golang:1.26 go
 
-.PHONY: up down test test-unit run fared relay projector maint proto tidy vet bench loadtest chaos
+.PHONY: up down test test-unit run fared relay projector maint proto tidy vet bench loadtest chaos recon recon-bench
 
 up:
 	docker compose up -d --wait
@@ -96,3 +96,14 @@ loadtest: up
 DURATION ?= 60
 chaos:
 	chaos/run.sh $(SCENARIO) $(DURATION)
+
+# Nightly reconciliation (docs/reconciliation.md) for DATE (default yesterday)
+# against feeds/settlement-DATE.csv; `processor-sim` can write that file.
+DATE ?= $(shell date -u -d yesterday +%F)
+recon: up
+	$(GO) run ./cmd/processor-sim -date $(DATE) -dir feeds
+	$(GO) run ./cmd/reconcile -date $(DATE) -feeds feeds -reports reports
+
+# Reconcile the last 6 days of the 50M benchmark database.
+recon-bench:
+	recon/bench.sh
