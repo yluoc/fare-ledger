@@ -51,11 +51,15 @@ func (l *Ledger) CreateAccount(ctx context.Context, kind, currency string, allow
 }
 
 func (l *Ledger) GetAccount(ctx context.Context, id string) (Account, error) {
+	return getAccount(ctx, l.pool, id)
+}
+
+func getAccount(ctx context.Context, q querier, id string) (Account, error) {
 	if !ValidAccountID(id) {
 		return Account{}, ErrAccountNotFound
 	}
 	var a Account
-	err := l.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT id::text, kind, currency, allow_negative, created_at
 		FROM accounts WHERE id = $1::text::uuid`, id,
 	).Scan(&a.ID, &a.Kind, &a.Currency, &a.AllowNegative, &a.CreatedAt)
@@ -77,6 +81,12 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// dbtx is satisfied by *pgxpool.Pool and pgx.Tx.
+type dbtx interface {
+	querier
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 func balance(ctx context.Context, q querier, accountID string) (int64, error) {
 	var b int64
 	err := q.QueryRow(ctx,
@@ -88,17 +98,40 @@ func balance(ctx context.Context, q querier, accountID string) (int64, error) {
 
 // Post records a balanced transfer exactly once per idempotency key.
 func (l *Ledger) Post(ctx context.Context, req TransferRequest) (*Transaction, error) {
-	if err := req.Validate(); err != nil {
-		return nil, err
-	}
-	hash := req.Hash()
-	legs := req.sortedLegs()
-
 	tx, err := l.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+
+	out, err := l.PostTx(ctx, tx, req)
+	if err != nil {
+		return nil, err
+	}
+	if out.Replayed {
+		return out, nil // nothing written; the deferred rollback ends the tx
+	}
+	// The deferred balance trigger runs at commit.
+	if err := tx.Commit(ctx); err != nil {
+		if isPgCode(err, "23514") {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+		}
+		return nil, err
+	}
+	return out, nil
+}
+
+// PostTx is Post inside the caller's transaction, so a transfer can commit
+// atomically with the caller's own writes (e.g. a charge changing state).
+// The caller must commit; nothing is visible or final until it does. If it
+// returns an error the caller must roll back.
+func (l *Ledger) PostTx(ctx context.Context, tx pgx.Tx, req TransferRequest) (*Transaction, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	hash := req.Hash()
+	legs := req.sortedLegs()
+	var err error
 
 	// 1. Claim the idempotency key. A concurrent request with the same key
 	//    blocks here on the unique index until this transaction ends: if we
@@ -117,8 +150,9 @@ func (l *Ledger) Post(ctx context.Context, req TransferRequest) (*Transaction, e
 		req.IdempotencyKey, hash, req.Kind, req.Currency,
 	).Scan(&out.ID, &out.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		_ = tx.Rollback(ctx)
-		return l.replay(ctx, req.IdempotencyKey, hash)
+		// The key exists. The INSERT waited for any in-flight owner of the key
+		// to finish, so under READ COMMITTED the next statement sees its row.
+		return replay(ctx, tx, req.IdempotencyKey, hash)
 	}
 	if err != nil {
 		return nil, err
@@ -210,22 +244,15 @@ func (l *Ledger) Post(ctx context.Context, req TransferRequest) (*Transaction, e
 		return nil, err
 	}
 
-	// 5. Commit. The deferred balance trigger runs here.
-	if err := tx.Commit(ctx); err != nil {
-		if isPgCode(err, "23514") {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
-		}
-		return nil, err
-	}
 	return out, nil
 }
 
 // replay returns the transaction already recorded under key, provided the
 // request body matches the one that created it.
-func (l *Ledger) replay(ctx context.Context, key string, hash []byte) (*Transaction, error) {
+func replay(ctx context.Context, q dbtx, key string, hash []byte) (*Transaction, error) {
 	out := &Transaction{IdempotencyKey: key, Replayed: true}
 	var storedHash []byte
-	err := l.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT id::text, request_hash, kind, currency, created_at
 		FROM transactions WHERE idempotency_key = $1`, key,
 	).Scan(&out.ID, &storedHash, &out.Kind, &out.Currency, &out.CreatedAt)
@@ -235,7 +262,7 @@ func (l *Ledger) replay(ctx context.Context, key string, hash []byte) (*Transact
 	if string(storedHash) != string(hash) {
 		return nil, ErrIdempotencyConflict
 	}
-	rows, err := l.pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT account_id::text, amount FROM entries
 		WHERE transaction_id = $1::text::uuid ORDER BY account_id`, out.ID)
 	if err != nil {

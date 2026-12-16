@@ -1,6 +1,6 @@
 # Fare + wallet ledger: design
 
-Status: M1 (ledger core) and M2 (outbox relay → Kafka) built. Later milestones are planned; they are listed at the end.
+Status: M1 (ledger core), M2 (outbox relay → Kafka) and M3 (fare service + payments) built. Later milestones are planned; they are listed at the end.
 
 ## Goal
 
@@ -196,6 +196,129 @@ the subject at BACKWARD compatibility, the registry rejects retyping a field
 than `google.protobuf.Timestamp`, so the registered schema has no imports to
 resolve.
 
+## Fare service and payments (M3)
+
+`fared` serves two gRPC services, `FareService` and `PaymentsService`
+([proto/fare/v1/fare.proto](../proto/fare/v1/fare.proto)). The same API is
+available as REST/JSON through grpc-gateway, which proxies through the real
+gRPC server, so both share one error mapping and one interceptor chain.
+
+### Pricing
+
+```
+fare     = max(round(metered × surge) + booking_fee, minimum_fare)
+metered  = base + round(per_km × km) + round(per_minute × min)
+discount = min(floor(fare × promo%), promo_max)        total = fare − discount
+```
+
+Worked example (rule: base 250, 120/km, 30/min, fee 200, min 700): 5.25 km and
+15 min at 1.5× surge. Metered is 250 + 630 + 450 = 1330. Surged that is 1995,
+so surge adds 665. Plus the fee, the fare is 2195. A 20% promo capped at 300
+takes off 300, for a total of 1895. All money is integer cents. Each division
+rounds half up at one fixed point, so a quote is reproducible to the cent.
+`TestComputeProperties` checks that the breakdown always sums to the fare, the
+fare never goes below the minimum, more distance, time or surge never lowers
+the fare, and the rider always pays at least 1.
+
+- **Versioned rules.** `pricing_rules` is append-only (trigger), keyed by
+  `(region, version)`. Publishing creates the next version, and concurrent
+  publishes get distinct versions. A version can carry a future
+  `effective_from`; it is loaded early and switches on by itself.
+  Every charge stores the `rule_version` that priced it.
+- **In-process rule cache.** Quoting never touches Postgres. The cache is an
+  immutable snapshot swapped atomically, so readers take no locks. A trigger
+  on `pricing_rules`/`promos` sends `NOTIFY pricing_changed`, and each fared
+  instance reloads on it. Measured publish → visible: 2–7 ms in tests (median about 3 ms), and
+  under 200 ms by hand against the running server. Notifications sent while
+  disconnected are lost, so the cache also reloads on reconnect and every
+  minute.
+- **Redis holds short-lived state.**
+  - `surge:<region>`, in basis points. The demand pipeline (Project 2) writes
+    it with a TTL, so a stalled writer decays to 1.0×. Clamped to the rule's
+    max. If Redis is down, quotes fail open at 1.0×: revenue is lost, but
+    rides aren't. That's a deliberate choice, and it's logged.
+  - `quote:<id>`, a locked price with a 2-minute TTL. Losing one only means
+    re-quoting. A quote that can't be stored is an error, because the rider
+    couldn't book it.
+
+### Charge state machine
+
+```
+            authorize                capture                 refund (0..n, ≤ paid)
+  (quote) ───────────▶ AUTHORIZED ─────────────▶ CAPTURED ─────────┐
+                            │                        ▲             │
+                            │ void                   └─────────────┘
+                            ▼
+                         VOIDED
+```
+
+| Transition | Ledger legs (sum to 0) |
+|---|---|
+| authorize A | wallet −A, hold +A |
+| capture (fare F, rider pays P = F − d, commission c) | hold −A, wallet +(A−P), driver +(F−c), revenue +c, promo_expense −d |
+| void | hold −A, wallet +A |
+| refund R | platform_revenue −R, wallet +R |
+| payout X | driver_payable −X, processor_clearing +X |
+
+Each transition is one Postgres transaction. It locks the charge row, checks
+the transition is legal, posts the ledger transfer with `ledger.PostTx` (Post
+inside the caller's transaction, added in M3), and updates the charge. Charge
+state and money therefore can't disagree. Mutation check: with authorize's
+ledger post moved after the charge commit, `TestInsufficientFundsIsAtomic`
+fails. A charge is left behind for a hold that never happened.
+
+- **Each rider has their own hold account** (`wallet_holds`), not one shared
+  account. The ledger locks every account a transfer touches, so a shared hold
+  account would serialise every authorization on the platform.
+- **Idempotency.**
+  - Authorize and Refund take client keys (stored with a request hash; same
+    key + different body → 409).
+  - Capture and Void are idempotent by state: repeating an identical capture
+    returns the charge, and a different capture is refused.
+  - Ledger keys are derived from the charge (`charge:<id>:capture`), so even a
+    replayed transition can't move money twice.
+  - `charges.quote_id` is UNIQUE: one charge per quote, whatever keys a client
+    invents.
+- **Promos:** one redemption per rider per promo (`promo_redemptions` PK).
+  The row is written in the authorize transaction and deleted on void.
+- **Capture rules.** The final fare may differ from the quote (shorter trip).
+  The discount shrinks if needed so the rider still pays ≥ 1. If the rider's
+  share exceeds the hold, capture is refused. There is no automatic re-auth.
+- **Layers of protection.** The charge row lock serialises transitions.
+  Without it, the database CHECK `refunded_amount ≤ captured_amount` stops
+  over-refunds (mutation-tested). A hold account also can't go negative, so a
+  racing capture and void can't both take the money.
+- **Pool safety.** Transition code uses only its transaction's connection.
+  Account lookups happen before the transaction opens. Otherwise every pooled
+  connection could be held by a transaction waiting for a second one. Tests
+  run with `MaxConns = 8` and dozens of goroutines to keep this honest.
+
+### Error contract
+
+gRPC codes carry a `google.rpc.ErrorInfo` reason. The gateway maps codes to
+HTTP and includes the reason in the body.
+
+| Reason | gRPC | HTTP |
+|---|---|---|
+| `INVALID_REQUEST`, `CURRENCY_MISMATCH`, `PROMO_INVALID` | InvalidArgument | 400 |
+| `INSUFFICIENT_FUNDS`, `INVALID_CHARGE_STATE`, `PROMO_ALREADY_REDEEMED`, `CAPTURE_EXCEEDS_AUTHORIZATION`, `REFUND_EXCEEDS_CAPTURE` | FailedPrecondition | 400 |
+| `ACCOUNT_NOT_FOUND`, `CHARGE_NOT_FOUND`, `NO_PRICING_RULE`, `QUOTE_NOT_FOUND` | NotFound | 404 |
+| `IDEMPOTENCY_KEY_REUSED`, `QUOTE_ALREADY_CHARGED` | AlreadyExists | 409 |
+
+### Known gaps
+
+- **No authentication.** Nothing checks that a wallet belongs to the
+  `rider_id` in the request.
+- **Ledger key namespaces.** Raw `/v1/transfers` keys share a namespace with
+  derived keys (`charge:…`, `refund:…`, `payout:…`). A raw transfer that
+  happened to use one would make the later transition fail with a conflict. It
+  could never double-charge.
+- **Refunds go to the wallet** (store credit) and are funded by platform
+  revenue. Card refunds and clawing back the driver's share are policy
+  questions for later.
+- **Hot accounts.** `platform_revenue` and `promo_expense` are still single
+  accounts that every capture locks. M4 load-tests this.
+
 ## API (M1: JSON over HTTP)
 
 | Method | Path | Notes |
@@ -214,7 +337,7 @@ with a different body, 422 insufficient funds.
 |---|---|---|
 | M1 | Ledger core: schema, idempotent posting, outbox table, HTTP API, correctness + property tests | **done** |
 | M2 | Outbox relay → Kafka (Redpanda locally), Protobuf + schema registry, shard-locked relay workers (per-account order), projector consumer with dedup by `entry_id` | **done** |
-| M3 | Fare service: versioned pricing rules in Postgres, in-process rule cache refreshed via LISTEN/NOTIFY, Redis for promo/rider state; gRPC + REST gateway; charge → capture → refund / payout state machine on top of the ledger | |
+| M3 | Fare service: versioned pricing rules in Postgres, in-process rule cache refreshed via LISTEN/NOTIFY, Redis for surge and quotes; gRPC + REST gateway; authorize → capture / void → refund, and payouts, on top of the ledger | **done** |
 | M4 | Scale + tuning: seed 50M+ entries, `EXPLAIN ANALYZE` before/after (covering index, monthly partitions, checkpoints); k6/ghz p50/p99 at target QPS with and without cache | |
 | M5 | Chaos: kill pods mid-transfer, duplicate Kafka deliveries, Postgres failover; assert zero double charges | |
 | M6 | Nightly reconciliation against a simulated processor feed; drift report + auto-filed issue | |

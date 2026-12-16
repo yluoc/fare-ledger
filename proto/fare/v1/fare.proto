@@ -1,0 +1,195 @@
+syntax = "proto3";
+
+package fare.v1;
+
+import "google/api/annotations.proto";
+
+option go_package = "fareledger/gen/fare/v1;farev1";
+
+// Money is always integer minor units (cents) plus an ISO currency code.
+// In JSON (REST gateway) int64 fields are strings, per the protobuf JSON mapping.
+
+// ---------------------------------------------------------------- pricing
+
+service FareService {
+  // Prices a trip and locks the price for a short time (quote TTL).
+  rpc QuoteFare(QuoteFareRequest) returns (Quote) {
+    option (google.api.http) = {post: "/v1/quotes", body: "*"};
+  }
+  // Publishes a new version of a region's pricing rule. Versions are
+  // immutable; the newest version whose effective_from has passed is used.
+  rpc PublishPricingRule(PublishPricingRuleRequest) returns (PricingRule) {
+    option (google.api.http) = {post: "/v1/pricing-rules", body: "*"};
+  }
+  rpc GetPricingRule(GetPricingRuleRequest) returns (PricingRule) {
+    option (google.api.http) = {get: "/v1/pricing-rules/{region}"};
+  }
+}
+
+message QuoteFareRequest {
+  string region = 1;
+  int64 distance_meters = 2;
+  int64 duration_seconds = 3;
+  string rider_id = 4;
+  string promo_code = 5; // optional
+}
+
+message FareBreakdown {
+  int64 base_fare = 1;
+  int64 distance_fare = 2;
+  int64 time_fare = 3;
+  // Metered fare (base + distance + time) times surge, minus the unsurged part.
+  int64 surge_amount = 4;
+  int64 booking_fee = 5;
+  // Added when the fare would otherwise be below the rule's minimum.
+  int64 minimum_fare_adjustment = 6;
+}
+
+message Quote {
+  string id = 1;
+  string region = 2;
+  int32 rule_version = 3;
+  string currency = 4;
+  string rider_id = 5;
+  int64 distance_meters = 6;
+  int64 duration_seconds = 7;
+  // 10000 = 1.0x.
+  int32 surge_bps = 8;
+  FareBreakdown breakdown = 9;
+  // Gross fare: what the trip costs before promos.
+  int64 fare = 10;
+  string promo_code = 11;
+  int64 discount = 12;
+  // What the rider pays: fare - discount.
+  int64 total = 13;
+  int64 expires_at_unix = 14;
+}
+
+message PricingRule {
+  string region = 1;
+  int32 version = 2;
+  string currency = 3;
+  int64 base_fare = 4;
+  int64 per_km = 5;
+  int64 per_minute = 6;
+  int64 minimum_fare = 7;
+  int64 booking_fee = 8;
+  int32 max_surge_bps = 9;
+  // Platform's share of the gross fare, in basis points.
+  int32 commission_bps = 10;
+  int64 effective_from_unix = 11; // 0 on publish = now
+}
+
+message PublishPricingRuleRequest {
+  PricingRule rule = 1; // version is assigned by the server
+}
+
+message GetPricingRuleRequest {
+  string region = 1;
+}
+
+// ---------------------------------------------------------------- payments
+
+// Charge lifecycle: AUTHORIZED -> CAPTURED (then any number of refunds up to
+// the captured amount) or AUTHORIZED -> VOIDED. Every transition is one DB
+// transaction that also posts the matching ledger transfer.
+service PaymentsService {
+  // Holds the quote's total in the rider's wallet. One charge per quote.
+  rpc Authorize(AuthorizeRequest) returns (Charge) {
+    option (google.api.http) = {post: "/v1/charges", body: "*"};
+  }
+  // Settles the trip: rider pays, driver and platform are credited, the
+  // unused part of the hold goes back to the wallet.
+  rpc Capture(CaptureRequest) returns (Charge) {
+    option (google.api.http) = {post: "/v1/charges/{charge_id}/capture", body: "*"};
+  }
+  // Releases the whole hold (trip cancelled).
+  rpc Void(VoidRequest) returns (Charge) {
+    option (google.api.http) = {post: "/v1/charges/{charge_id}/void", body: "*"};
+  }
+  // Returns part or all of a captured charge to the rider's wallet.
+  rpc Refund(RefundRequest) returns (ChargeRefund) {
+    option (google.api.http) = {post: "/v1/charges/{charge_id}/refunds", body: "*"};
+  }
+  rpc GetCharge(GetChargeRequest) returns (Charge) {
+    option (google.api.http) = {get: "/v1/charges/{charge_id}"};
+  }
+  // Pays a driver's earned balance out to the processor.
+  rpc Payout(PayoutRequest) returns (PayoutResponse) {
+    option (google.api.http) = {post: "/v1/payouts", body: "*"};
+  }
+}
+
+enum ChargeState {
+  CHARGE_STATE_UNSPECIFIED = 0;
+  CHARGE_STATE_AUTHORIZED = 1;
+  CHARGE_STATE_CAPTURED = 2;
+  CHARGE_STATE_VOIDED = 3;
+}
+
+message Charge {
+  string id = 1;
+  ChargeState state = 2;
+  string rider_id = 3;
+  string wallet_account_id = 4;
+  string quote_id = 5;
+  string currency = 6;
+  int64 fare = 7;
+  int64 discount = 8;
+  int64 authorized_amount = 9;
+  int64 captured_fare = 10;
+  int64 captured_amount = 11;
+  int64 refunded_amount = 12;
+  string driver_account_id = 13;
+  int64 created_at_unix = 14;
+  // True when this response replays an earlier identical request.
+  bool replayed = 15;
+}
+
+message AuthorizeRequest {
+  string idempotency_key = 1;
+  string quote_id = 2;
+  string rider_id = 3;
+  string wallet_account_id = 4;
+}
+
+message CaptureRequest {
+  string charge_id = 1;
+  string driver_account_id = 2;
+  // Gross final fare; 0 = the quoted fare. The rider's share
+  // (final_fare - discount) must not exceed the authorized amount.
+  int64 final_fare = 3;
+}
+
+message VoidRequest {
+  string charge_id = 1;
+}
+
+message RefundRequest {
+  string charge_id = 1;
+  string idempotency_key = 2;
+  int64 amount = 3;
+}
+
+message ChargeRefund {
+  string id = 1;
+  string charge_id = 2;
+  int64 amount = 3;
+  int64 charge_refunded_total = 4;
+  bool replayed = 5;
+}
+
+message GetChargeRequest {
+  string charge_id = 1;
+}
+
+message PayoutRequest {
+  string idempotency_key = 1;
+  string driver_account_id = 2;
+  int64 amount = 3;
+}
+
+message PayoutResponse {
+  string ledger_transaction_id = 1;
+  bool replayed = 2;
+}

@@ -1,4 +1,4 @@
-# Local dependencies. Redis is added in the milestone that uses it.
+# Local dependencies.
 services:
   postgres:
     image: postgres:16.16
@@ -38,6 +38,17 @@ services:
       retries: 60
     volumes:
       - redpanda:/var/lib/redpanda/data
+
+  # Quotes (TTL) and live surge multipliers.
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "26379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
 
 volumes:
   pgdata:

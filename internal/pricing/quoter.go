@@ -1,0 +1,151 @@
+package pricing
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+// Quote is a priced trip, locked for QuoteTTL. Stored in Redis only: it is
+// short-lived, read once or twice, and losing it just means re-quoting.
+type Quote struct {
+	ID              string    `json:"id"`
+	Region          string    `json:"region"`
+	RuleVersion     int32     `json:"rule_version"`
+	CommissionBps   int32     `json:"commission_bps"`
+	Currency        string    `json:"currency"`
+	RiderID         string    `json:"rider_id"`
+	DistanceMeters  int64     `json:"distance_meters"`
+	DurationSeconds int64     `json:"duration_seconds"`
+	PromoCode       string    `json:"promo_code,omitempty"`
+	Price           Price     `json:"price"`
+	ExpiresAt       time.Time `json:"expires_at"`
+}
+
+type QuoteRequest struct {
+	Region          string
+	DistanceMeters  int64
+	DurationSeconds int64
+	RiderID         string
+	PromoCode       string
+}
+
+// Quoter prices trips from the rule cache plus live surge, and stores quotes.
+type Quoter struct {
+	cache    *Cache
+	rdb      redis.UniversalClient
+	log      *slog.Logger
+	QuoteTTL time.Duration
+	// KeyPrefix namespaces all Redis keys (tests use it). Keys:
+	//   surge:<region>  surge in basis points, written by the demand pipeline
+	//                   with a TTL so it decays to 1.0x if the writer stops
+	//   quote:<id>      JSON quote, TTL QuoteTTL
+	KeyPrefix string
+	Now       func() time.Time
+}
+
+func NewQuoter(cache *Cache, rdb redis.UniversalClient, log *slog.Logger) *Quoter {
+	return &Quoter{cache: cache, rdb: rdb, log: log, QuoteTTL: 2 * time.Minute, Now: time.Now}
+}
+
+func (q *Quoter) surgeKey(region string) string { return q.KeyPrefix + "surge:" + region }
+func (q *Quoter) quoteKey(id string) string     { return q.KeyPrefix + "quote:" + id }
+
+// SetSurge publishes a region's surge multiplier for ttl.
+func (q *Quoter) SetSurge(ctx context.Context, region string, bps int32, ttl time.Duration) error {
+	return q.rdb.Set(ctx, q.surgeKey(region), bps, ttl).Err()
+}
+
+// surge reads the region's multiplier. It fails open to 1.0x: if Redis is
+// down we keep quoting at base prices (losing surge revenue) rather than
+// stop taking rides. The failure is logged for alerting.
+func (q *Quoter) surge(ctx context.Context, region string) int32 {
+	v, err := q.rdb.Get(ctx, q.surgeKey(region)).Result()
+	if errors.Is(err, redis.Nil) {
+		return OneX
+	}
+	if err != nil {
+		q.log.WarnContext(ctx, "surge lookup failed; pricing at 1.0x", "region", region, "err", err)
+		return OneX
+	}
+	bps, err := strconv.ParseInt(v, 10, 32)
+	if err != nil {
+		q.log.WarnContext(ctx, "bad surge value; pricing at 1.0x", "region", region, "value", v)
+		return OneX
+	}
+	return int32(bps)
+}
+
+func (q *Quoter) Quote(ctx context.Context, req QuoteRequest) (*Quote, error) {
+	if req.RiderID == "" {
+		return nil, fmt.Errorf("%w: rider_id is required", ErrInvalid)
+	}
+	now := q.Now()
+	snap := q.cache.Snapshot()
+	rule, ok := snap.Rule(req.Region, now)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrNoRule, req.Region)
+	}
+	var promo *Promo
+	if req.PromoCode != "" {
+		p, ok := snap.Promo(req.PromoCode)
+		if !ok || !p.ValidAt(now, rule.Currency) {
+			return nil, fmt.Errorf("%w: %q", ErrPromoInvalid, req.PromoCode)
+		}
+		promo = &p
+	}
+	price, err := Compute(rule, req.DistanceMeters, req.DurationSeconds, q.surge(ctx, req.Region), promo)
+	if err != nil {
+		return nil, err
+	}
+
+	var idb [16]byte
+	_, _ = rand.Read(idb[:])
+	quote := &Quote{
+		ID:              "q_" + hex.EncodeToString(idb[:]),
+		Region:          rule.Region,
+		RuleVersion:     rule.Version,
+		CommissionBps:   rule.CommissionBps,
+		Currency:        rule.Currency,
+		RiderID:         req.RiderID,
+		DistanceMeters:  req.DistanceMeters,
+		DurationSeconds: req.DurationSeconds,
+		PromoCode:       req.PromoCode,
+		Price:           price,
+		ExpiresAt:       now.Add(q.QuoteTTL),
+	}
+	b, err := json.Marshal(quote)
+	if err != nil {
+		return nil, err
+	}
+	// Unlike surge, a quote that cannot be stored is an error: the rider
+	// could not book it.
+	if err := q.rdb.Set(ctx, q.quoteKey(quote.ID), b, q.QuoteTTL).Err(); err != nil {
+		return nil, fmt.Errorf("store quote: %w", err)
+	}
+	return quote, nil
+}
+
+// Get returns a stored, unexpired quote.
+func (q *Quoter) Get(ctx context.Context, id string) (*Quote, error) {
+	b, err := q.rdb.Get(ctx, q.quoteKey(id)).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, ErrQuoteNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var quote Quote
+	if err := json.Unmarshal(b, &quote); err != nil {
+		return nil, fmt.Errorf("decode quote %s: %w", id, err)
+	}
+	return &quote, nil
+}

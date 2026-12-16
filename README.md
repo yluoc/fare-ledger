@@ -1,7 +1,8 @@
 # fare-wallet-ledger
 
-A double-entry wallet ledger in Go and Postgres, the base of a ride-hailing
-fare and payments service. Writes are idempotent, history is append-only, and
+A ride-hailing fare and payments service in Go: versioned pricing with live
+surge, a charge lifecycle (authorize, capture, void, refund, payout) over gRPC
+and REST, all on a double-entry wallet ledger in Postgres. Writes are idempotent, history is append-only, and
 events go to Kafka through a transactional outbox, as Protobuf registered in a
 schema registry.
 
@@ -13,8 +14,9 @@ Needs Docker only. Go runs in a container; if you install Go 1.26+, prefix
 commands with `GO=go`.
 
 ```sh
-make test       # starts Postgres (:55432) and Redpanda (Kafka :29092, schema registry :28081), runs all tests with -race
-make run        # API on http://localhost:8080
+make test       # starts Postgres (:55432), Redpanda (Kafka :29092, registry :28081) and Redis (:26379); all tests with -race
+make run        # ledger API on http://localhost:8080
+make fared      # fare + payments: gRPC :9090, REST :8081
 make relay      # publishes the outbox to Kafka topic ledger.entry_posted
 make projector  # consumes it into the balance_projection table
 ```
@@ -28,19 +30,35 @@ curl -i -XPOST localhost:8080/v1/transfers -H 'Idempotency-Key: topup-1' \
 curl -s localhost:8080/v1/accounts/$W/balance
 ```
 
+A trip over REST (`fared`), with a funded wallet `$W` and a driver account `$D`:
+
+```sh
+curl -XPOST localhost:8081/v1/pricing-rules -d '{"rule":{"region":"nyc","currency":"USD","base_fare":250,"per_km":120,"per_minute":30,"minimum_fare":700,"booking_fee":200,"max_surge_bps":30000,"commission_bps":2500}}'
+docker compose exec redis redis-cli SET surge:nyc 15000 EX 600          # 1.5x
+curl -XPOST localhost:8081/v1/quotes  -d '{"region":"nyc","distance_meters":5250,"duration_seconds":900,"rider_id":"r1"}'   # fare 2195
+curl -XPOST localhost:8081/v1/charges -d '{"idempotency_key":"trip-1","quote_id":"<id>","rider_id":"r1","wallet_account_id":"'$W'"}'
+curl -XPOST localhost:8081/v1/charges/<charge>/capture -d '{"driver_account_id":"'$D'"}'
+```
+
+gRPC reflection is on, so `grpcurl -plaintext localhost:9090 list` works.
+
 ## Layout
 
 ```
-cmd/ledgerd/            HTTP server, graceful shutdown
+cmd/ledgerd/            ledger HTTP server, graceful shutdown
+cmd/fared/              fare + payments: gRPC, REST gateway, health, reflection
 cmd/outbox-relay/       outbox → Kafka publisher (N workers)
 cmd/balance-projector/  Kafka consumer → balance read model
-proto/ledger/v1/        event schema (source of truth; `make proto` regenerates gen/)
+proto/                  API and event schemas (source of truth; `make proto` regenerates gen/)
 gen/                    generated Go code (committed)
 internal/db/            embedded SQL migrations + advisory-locked runner
 internal/ledger/        posting, idempotency, locking, balances (+ tests)
 internal/events/        Protobuf + schema-registry codec, outbox payload mapping
 internal/outbox/        shard-locked relay (+ Kafka integration tests)
 internal/projector/     idempotent consumer
+internal/pricing/       fare math, versioned rules, LISTEN/NOTIFY cache, surge + quotes in Redis
+internal/payments/      charge state machine and payouts on ledger.PostTx
+internal/grpcapi/       gRPC services, error → status mapping, gateway
 internal/httpapi/       JSON handlers and error → status mapping
 ```
 
@@ -56,6 +74,15 @@ internal/httpapi/       JSON handlers and error → status mapping
 | `TestRelayPreservesPerAccountOrder` | 4 relay workers, ~450 entries: every entry published once, each account on one partition, entry IDs strictly increasing per account |
 | `TestCrashAfterProduceIsAbsorbedByProjector` | relay crashes after Kafka ack, before marking → every event lands twice; projector still matches the ledger exactly |
 | `TestSchemaRegistryRejectsBreakingChange` | registry rejects retyping a field, accepts adding one |
+| `TestComputeProperties` | property test: breakdown sums to the fare, fare ≥ minimum and monotonic in distance/time/surge, rider pays ≥ 1 |
+| `TestCacheReloadsOnNotify` | a published rule reaches a running cache via NOTIFY (2–7 ms measured), with periodic refresh off |
+| `TestAuthorizeCaptureWithPromo` | the worked example end to end, including every ledger leg of the capture |
+| `TestQuoteChargedOnce` | 10 different keys racing for one quote → 1 charge |
+| `TestInsufficientFundsIsAtomic` | a failed authorize leaves no charge or promo redemption; the quote stays usable |
+| `TestCaptureVoidRace` | concurrent captures and voids → one terminal state per charge, every hold empty, wallet paid exactly for the captures |
+| `TestConcurrentRefundsNeverExceedCapture` | 20 × 100 refunds on 1700 paid → exactly 17 succeed |
+| `TestPayoutsNeverOverdraw` | 10 × 400 payouts on 1500 earned → exactly 3 succeed |
+| `TestRESTAndGRPCEndToEnd` | the trip flow over REST and gRPC, including HTTP status + reason for each error class |
 
 Mutation checks (each change made on purpose, test seen failing, change reverted):
 
@@ -64,6 +91,8 @@ Mutation checks (each change made on purpose, test seen failing, change reverted
 | drop `FOR UPDATE` from the account lock | overdraw test: 52–54 of 100 spends succeed instead of 33 |
 | relay uses row-level `FOR UPDATE SKIP LOCKED` instead of shard locks | order test: "entry 4931 after 5226" |
 | projector skips its dedup check | crash test: projection −6668 vs ledger −3334 |
+| charge row lock (`FOR UPDATE`) removed | refund test: concurrent refunds hit the `refunded ≤ captured` CHECK (the backstop also rolled the money back) |
+| authorize posts to the ledger after committing the charge | atomicity test: failed authorize leaves an orphan charge holding the quote |
 
 ## Numbers
 
@@ -71,7 +100,8 @@ Filled in at M4 (50M-row `EXPLAIN ANALYZE` before/after, p50/p99 at target QPS).
 
 ## Use of AI tools
 
-Claude Code wrote the first versions of M1 and M2. They were verified by the
+Claude Code wrote the first versions of M1, M2 and M3. They were verified by the
 integration tests above, run against real Postgres and Redpanda with the race
 detector, by the mutation checks, and by manual runs (curl against the API;
-relay and projector binaries against a live outbox).
+relay and projector binaries against a live outbox; a full trip through
+`fared` with curl, including a rule change picked up live).

@@ -26,6 +26,8 @@ const (
 	KindPlatformRevenue   = "platform_revenue"
 	KindPromoExpense      = "promo_expense"
 	KindProcessorClearing = "processor_clearing"
+	// KindRiderHold holds authorized-but-not-captured money, one per wallet.
+	KindRiderHold = "rider_hold"
 )
 
 const (

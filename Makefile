@@ -1,6 +1,7 @@
 DATABASE_URL ?= postgres://ledger:ledger@localhost:55432/ledger?sslmode=disable
 KAFKA_BROKERS ?= localhost:29092
 SCHEMA_REGISTRY_URL ?= http://localhost:28081
+REDIS_ADDR ?= localhost:26379
 
 # Go runs in a container, so a local toolchain is optional. If you install Go,
 # run `GO=go make test`.
@@ -8,10 +9,10 @@ GO ?= docker run --rm --network host --user $(shell id -u):$(shell id -g) \
 	-v $(CURDIR):/src -w /src \
 	-e HOME=/tmp -e GOMODCACHE=/src/.cache/mod -e GOCACHE=/src/.cache/build \
 	-e DATABASE_URL=$(DATABASE_URL) -e KAFKA_BROKERS=$(KAFKA_BROKERS) \
-	-e SCHEMA_REGISTRY_URL=$(SCHEMA_REGISTRY_URL) \
+	-e SCHEMA_REGISTRY_URL=$(SCHEMA_REGISTRY_URL) -e REDIS_ADDR=$(REDIS_ADDR) \
 	golang:1.26 go
 
-.PHONY: up down test test-unit run relay projector proto tidy vet
+.PHONY: up down test test-unit run fared relay projector proto tidy vet
 
 up:
 	docker compose up -d --wait
@@ -27,6 +28,7 @@ vet:
 
 test-unit: DATABASE_URL=
 test-unit: KAFKA_BROKERS=
+test-unit: REDIS_ADDR=
 test-unit:
 	$(GO) test ./...
 
@@ -40,6 +42,15 @@ run: up
 		-e HOME=/tmp -e GOMODCACHE=/src/.cache/mod -e GOCACHE=/src/.cache/build \
 		-e DATABASE_URL=postgres://ledger:ledger@host.docker.internal:55432/ledger?sslmode=disable \
 		golang:1.26 go run ./cmd/ledgerd
+
+# gRPC on :9090, REST gateway on :8081 (ports published, as for `run`).
+fared: up
+	docker run --rm -p 9090:9090 -p 8081:8081 --user $(shell id -u):$(shell id -g) \
+		-v $(CURDIR):/src -w /src \
+		-e HOME=/tmp -e GOMODCACHE=/src/.cache/mod -e GOCACHE=/src/.cache/build \
+		-e DATABASE_URL=postgres://ledger:ledger@host.docker.internal:55432/ledger?sslmode=disable \
+		-e REDIS_ADDR=host.docker.internal:26379 \
+		golang:1.26 go run ./cmd/fared
 
 # Relay and projector only make outbound connections, so host networking is fine.
 relay: up
