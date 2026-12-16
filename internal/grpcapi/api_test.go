@@ -53,7 +53,9 @@ func start(t *testing.T) *stack {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
+	// Cleanups run LIFO: cancel must run first so cache.Run releases its
+	// LISTEN connection, otherwise pool.Close waits for it forever.
+	t.Cleanup(func() { cancel(); pool.Close() })
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}

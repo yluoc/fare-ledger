@@ -60,6 +60,17 @@ func NewCache(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) (*Cache
 
 func (c *Cache) Snapshot() *Snapshot { return c.snap.Load() }
 
+// Rule and Promo make Cache a RuleSource. They never touch the database.
+func (c *Cache) Rule(_ context.Context, region string, t time.Time) (Rule, bool, error) {
+	r, ok := c.Snapshot().Rule(region, t)
+	return r, ok, nil
+}
+
+func (c *Cache) Promo(_ context.Context, code string) (Promo, bool, error) {
+	p, ok := c.Snapshot().Promo(code)
+	return p, ok, nil
+}
+
 // Reloads counts completed reloads (for tests and metrics).
 func (c *Cache) Reloads() int64 { return c.reloads.Load() }
 

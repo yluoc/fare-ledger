@@ -38,9 +38,16 @@ type QuoteRequest struct {
 	PromoCode       string
 }
 
-// Quoter prices trips from the rule cache plus live surge, and stores quotes.
+// RuleSource supplies rules and promos to the quoter.
+type RuleSource interface {
+	Rule(ctx context.Context, region string, t time.Time) (Rule, bool, error)
+	Promo(ctx context.Context, code string) (Promo, bool, error)
+}
+
+// Quoter prices trips from a rule source (normally the in-process Cache)
+// plus live surge, and stores quotes.
 type Quoter struct {
-	cache    *Cache
+	rules    RuleSource
 	rdb      redis.UniversalClient
 	log      *slog.Logger
 	QuoteTTL time.Duration
@@ -52,8 +59,8 @@ type Quoter struct {
 	Now       func() time.Time
 }
 
-func NewQuoter(cache *Cache, rdb redis.UniversalClient, log *slog.Logger) *Quoter {
-	return &Quoter{cache: cache, rdb: rdb, log: log, QuoteTTL: 2 * time.Minute, Now: time.Now}
+func NewQuoter(rules RuleSource, rdb redis.UniversalClient, log *slog.Logger) *Quoter {
+	return &Quoter{rules: rules, rdb: rdb, log: log, QuoteTTL: 2 * time.Minute, Now: time.Now}
 }
 
 func (q *Quoter) surgeKey(region string) string { return q.KeyPrefix + "surge:" + region }
@@ -89,14 +96,19 @@ func (q *Quoter) Quote(ctx context.Context, req QuoteRequest) (*Quote, error) {
 		return nil, fmt.Errorf("%w: rider_id is required", ErrInvalid)
 	}
 	now := q.Now()
-	snap := q.cache.Snapshot()
-	rule, ok := snap.Rule(req.Region, now)
+	rule, ok, err := q.rules.Rule(ctx, req.Region, now)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrNoRule, req.Region)
 	}
 	var promo *Promo
 	if req.PromoCode != "" {
-		p, ok := snap.Promo(req.PromoCode)
+		p, ok, err := q.rules.Promo(ctx, req.PromoCode)
+		if err != nil {
+			return nil, err
+		}
 		if !ok || !p.ValidAt(now, rule.Currency) {
 			return nil, fmt.Errorf("%w: %q", ErrPromoInvalid, req.PromoCode)
 		}

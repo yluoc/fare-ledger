@@ -2,6 +2,34 @@
 services:
   postgres:
     image: postgres:16.16
+    # Sized for a 16 GB / SSD dev machine so benchmarks mean something
+    # (defaults are 128MB shared_buffers, 4MB work_mem).
+    command:
+      - postgres
+      - -c
+      - shared_buffers=2GB
+      - -c
+      - effective_cache_size=8GB
+      - -c
+      - work_mem=32MB
+      - -c
+      - maintenance_work_mem=1GB
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - max_parallel_maintenance_workers=4
+      - -c
+      - track_io_timing=on
+      # JIT compiles queries whose estimated cost is high. For short OLTP
+      # queries with uncertain estimates (the balance-checkpoint tail) it
+      # turned a 0.1 ms query into 4 ms of compilation. See docs/benchmarks.md.
+      - -c
+      - jit=off
+    shm_size: 2gb
     environment:
       POSTGRES_USER: ledger
       POSTGRES_PASSWORD: ledger

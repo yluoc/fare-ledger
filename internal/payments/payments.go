@@ -26,6 +26,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"sync"
 	"time"
 
@@ -252,11 +253,11 @@ func (s *Service) Capture(ctx context.Context, chargeID, driverAccountID string,
 	if driver.Kind != ledger.KindDriverPayable || driver.Currency != pre.Currency {
 		return nil, invalid("driver account must be a %s driver_payable", pre.Currency)
 	}
-	revenue, err := s.systemAccount(ctx, ledger.KindPlatformRevenue, pre.Currency)
+	revenue, err := s.systemAccount(ctx, ledger.KindPlatformRevenue, pre.Currency, chargeID)
 	if err != nil {
 		return nil, err
 	}
-	promoExpense, err := s.systemAccount(ctx, ledger.KindPromoExpense, pre.Currency)
+	promoExpense, err := s.systemAccount(ctx, ledger.KindPromoExpense, pre.Currency, chargeID)
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +386,8 @@ func (s *Service) Refund(ctx context.Context, chargeID, key string, amount int64
 	if err != nil {
 		return nil, err
 	}
-	revenue, err := s.systemAccount(ctx, ledger.KindPlatformRevenue, pre.Currency)
+	// Same shard as the capture, since the shard is chosen by charge ID.
+	revenue, err := s.systemAccount(ctx, ledger.KindPlatformRevenue, pre.Currency, chargeID)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +463,7 @@ func (s *Service) Payout(ctx context.Context, key, driverAccountID string, amoun
 	if driver.Kind != ledger.KindDriverPayable {
 		return nil, invalid("payouts are only from driver_payable accounts")
 	}
-	clearing, err := s.systemAccount(ctx, ledger.KindProcessorClearing, driver.Currency)
+	clearing, err := s.systemAccount(ctx, ledger.KindProcessorClearing, driver.Currency, key)
 	if err != nil {
 		return nil, err
 	}
@@ -521,11 +523,28 @@ func (s *Service) holdAccount(ctx context.Context, wallet ledger.Account) (strin
 		wallet.ID, ledger.KindRiderHold, wallet.Currency, false)
 }
 
-// systemAccount returns the platform account of a kind and currency, e.g.
-// platform_revenue:USD, creating it on first use. Platform accounts may go
-// negative (promo spend, refunds beyond revenue, money owed by the processor).
-func (s *Service) systemAccount(ctx context.Context, kind, currency string) (string, error) {
-	name := kind + ":" + currency
+// SystemAccountShards is how many sub-accounts each platform account is split
+// into. The ledger locks every account a transfer touches until commit, so
+// one platform_revenue account credited by every capture serialised all
+// captures: load tests saturated at ~170 trips/s with 18-20 sessions queued
+// on that one row (docs/benchmarks.md). Each charge uses one shard, chosen
+// by hashing its ID, so captures contend 1/16th as often, and a charge's
+// refunds hit the same shard as its capture.
+const SystemAccountShards = 16
+
+// ShardFor picks the shard for a key (a charge ID, or a payout key).
+func ShardFor(key string) int {
+	h := fnv.New32a()
+	h.Write([]byte(key))
+	return int(h.Sum32() % SystemAccountShards)
+}
+
+// systemAccount returns the platform account of a kind and currency for
+// shardKey's shard, e.g. platform_revenue:USD:07, creating it on first use.
+// Platform accounts may go negative (promo spend, refunds beyond revenue,
+// money owed by the processor).
+func (s *Service) systemAccount(ctx context.Context, kind, currency, shardKey string) (string, error) {
+	name := fmt.Sprintf("%s:%s:%02d", kind, currency, ShardFor(shardKey))
 	s.mu.Lock()
 	id, ok := s.sysAccts[name]
 	s.mu.Unlock()
@@ -543,6 +562,29 @@ func (s *Service) systemAccount(ctx context.Context, kind, currency string) (str
 	s.sysAccts[name] = id
 	s.mu.Unlock()
 	return id, nil
+}
+
+// PlatformBalance is the total balance of a platform account across all its
+// shards (and the unsharded account used before sharding, if any).
+func (s *Service) PlatformBalance(ctx context.Context, kind, currency string) (int64, error) {
+	rows, err := s.pool.Query(ctx, `SELECT account_id::text FROM system_accounts
+		WHERE name = $1 OR starts_with(name, $1 || ':')`, kind+":"+currency)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, id := range ids {
+		b, err := s.ledger.Balance(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		total += b
+	}
+	return total, nil
 }
 
 // getOrCreate looks up an account by key; if missing, creates an account and

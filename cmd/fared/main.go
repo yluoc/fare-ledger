@@ -28,7 +28,12 @@ import (
 )
 
 func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	// LOG_LEVEL=warn drops the per-request lines (see docs/benchmarks.md).
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(env("LOG_LEVEL", "info"))); err != nil {
+		level = slog.LevelInfo
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 	if err := run(log); err != nil {
 		log.Error("exit", "err", err)
 		os.Exit(1)
@@ -69,7 +74,12 @@ func run(log *slog.Logger) error {
 	}
 	go cache.Run(ctx)
 
-	quoter := pricing.NewQuoter(cache, rdb, log)
+	var rules pricing.RuleSource = cache
+	if os.Getenv("PRICING_CACHE") == "off" { // for load-test comparison only
+		rules = pricing.DBSource{Pool: pool}
+		log.Warn("pricing cache disabled: every quote reads Postgres")
+	}
+	quoter := pricing.NewQuoter(rules, rdb, log)
 	if ttl := os.Getenv("QUOTE_TTL"); ttl != "" {
 		if quoter.QuoteTTL, err = time.ParseDuration(ttl); err != nil {
 			return err
@@ -77,7 +87,14 @@ func run(log *slog.Logger) error {
 	}
 	pay := payments.New(pool, ledger.New(pool), quoter)
 	api := grpcapi.New(quoter, cache, pay, func(ctx context.Context, r pricing.Rule) (pricing.Rule, error) {
-		return pricing.PublishRule(ctx, pool, r)
+		out, err := pricing.PublishRule(ctx, pool, r)
+		if err != nil {
+			return out, err
+		}
+		// Read-your-writes for the publisher: the NOTIFY reload is async, so
+		// a quote sent right after publishing could still miss the new rule.
+		// Other instances catch up within milliseconds via NOTIFY.
+		return out, cache.Reload(ctx)
 	})
 
 	gs := grpc.NewServer(grpc.UnaryInterceptor(grpcapi.Interceptor(log)))

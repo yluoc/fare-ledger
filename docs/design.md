@@ -1,6 +1,6 @@
 # Fare + wallet ledger: design
 
-Status: M1 (ledger core), M2 (outbox relay → Kafka) and M3 (fare service + payments) built. Later milestones are planned; they are listed at the end.
+Status: M1 (ledger core), M2 (outbox relay → Kafka), M3 (fare service + payments) and M4 (scale + tuning) built. Later milestones are planned; they are listed at the end. Measured numbers are in [benchmarks.md](benchmarks.md).
 
 ## Goal
 
@@ -21,7 +21,9 @@ dies mid-write. "Correct" here means the invariants below hold.
   debit/credit columns. The two are equivalent, and signs make "sums to zero"
   one `SUM`.
 - **Balances** are `SUM(amount)` over an account's entries. No stored balance
-  is ever updated.
+  is the source of truth. Since M4 the sum is split as a checkpoint plus the
+  entries after it (see [Balance checkpoints](#balance-checkpoints)); the
+  checkpoint is a derived cache that can be dropped and rebuilt.
 
 Example: a rider tops up $15, then takes a $12 trip with a $2 promo.
 
@@ -42,7 +44,7 @@ Example: a rider tops up $15, then takes a $12 trip with a $2 promo.
 | History is append-only | no update paths exist | `BEFORE UPDATE OR DELETE` triggers raise |
 | Entry currency = account currency | checked after the row lock | composite FK `(account_id, currency)` → `accounts(id, currency)` |
 | A key takes effect at most once | `INSERT … ON CONFLICT DO NOTHING` | `UNIQUE (idempotency_key)` |
-| Protected accounts never go negative | balance check under `SELECT … FOR UPDATE` | (application only, see below) |
+| Protected accounts never go negative | balance check under `SELECT … FOR NO KEY UPDATE` | (application only, see below) |
 | Every entry gets an event | entries and outbox in one statement | same DB transaction |
 
 Each invariant has two layers where it can. The DB layer catches bugs in
@@ -58,8 +60,11 @@ One DB transaction, READ COMMITTED:
    compares the stored SHA-256 of the request body. If it matches, return the
    original transaction with `Replayed = true`. If not, return
    `ErrIdempotencyConflict` (HTTP 409).
-2. **Lock accounts** with `SELECT … WHERE id = ANY($1) ORDER BY id FOR UPDATE`.
+2. **Lock accounts** with `SELECT … WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE`.
    The fixed order means two transfers over the same accounts can't deadlock.
+   (`FOR UPDATE` until M4. The weaker mode still excludes other writers, but
+   it doesn't block the `KEY SHARE` lock that foreign keys to `accounts`
+   take, such as a checkpoint upsert.)
 3. **Check** that every account exists, its currency matches, and each payer
    without `allow_negative` stays ≥ 0. The balance is read under the lock.
 4. **Write** the entries and their outbox rows in one CTE statement.
@@ -74,7 +79,7 @@ One DB transaction, READ COMMITTED:
   copies at once and checks that exactly one write happens.
 - **Different keys spending from one wallet.** The row lock serialises the
   balance checks. `TestConcurrentSpendsNeverOverdraw` sends 100 × $0.30 spends
-  against $10.00 and checks that exactly 33 succeed. With `FOR UPDATE` removed,
+  against $10.00 and checks that exactly 33 succeed. With the lock removed,
   the test fails (52–54 succeed). That run checks the test can actually catch
   the bug.
 - **Process killed mid-transfer.** Nothing is visible until COMMIT, so a crash
@@ -89,17 +94,17 @@ One DB transaction, READ COMMITTED:
   one key can get different answers (fail, then succeed). The alternative,
   Stripe-style, stores the error response under the key. Revisit if a caller
   needs stable failures.
-- **Derived balances cost a `SUM` per check.** This is fine at test scale, and
-  it gets slow as an account's history grows. M4 measures that before fixing
-  it. The options are a covering index `(account_id) INCLUDE (amount)`, monthly
-  partitions, and an append-only `balance_checkpoints` table (sum up to entry N,
-  plus the tail). A mutable `balance` column is the simplest fix, but it breaks
-  the "never updated in place" rule and adds a write hotspot per wallet.
-- **Pessimistic locking over SERIALIZABLE.** `FOR UPDATE` costs one lock per
+- **Derived balances cost a `SUM` per check.** At 50M entries this took
+  1.27 s for `platform_revenue`. M4 fixed it with a covering index and
+  checkpoints (now 0.02 ms) and measured monthly partitions without adopting
+  them; see [M4](#scale-and-tuning-m4). A mutable `balance` column would have
+  been simpler, but it breaks the "never updated in place" rule and adds a
+  write hotspot per wallet.
+- **Pessimistic locking over SERIALIZABLE.** A row lock costs one lock per
   account and never needs retries. SERIALIZABLE would need a retry loop for
-  every write. Hot accounts (`platform_revenue`) are a contention risk; M4
-  load-tests this. If it shows up, the fix is sub-accounts (sharded revenue
-  accounts summed on read).
+  every write. The cost is hot accounts: M4's load test found the single
+  `platform_revenue` row capping trips at ~170/s, and fixed it with 16 shards
+  per platform account (see [M4](#scale-and-tuning-m4)).
 - **Outbox event per entry, keyed by account ID.** Kafka keeps per-account
   ordering, which is what consumers of a balance feed need. A transaction-level
   event can be added beside it if a consumer needs the whole transfer at once.
@@ -316,8 +321,97 @@ HTTP and includes the reason in the body.
 - **Refunds go to the wallet** (store credit) and are funded by platform
   revenue. Card refunds and clawing back the driver's share are policy
   questions for later.
-- **Hot accounts.** `platform_revenue` and `promo_expense` are still single
-  accounts that every capture locks. M4 load-tests this.
+- **Hot accounts.** Fixed in M4: every system account (`platform_revenue`,
+  `promo_expense`, `processor_clearing`) is sharded 16 ways.
+
+## Scale and tuning (M4)
+
+Full method and numbers: [benchmarks.md](benchmarks.md). This section records
+the decisions and the correctness arguments behind them.
+
+### What changed
+
+| Change | Why | Result at 50M entries |
+|---|---|---|
+| `entries (account_id, id) INCLUDE (amount)` replaces `entries (account_id)` | index-only balance tails and "recent activity" in entry order | recent activity 37 → 0.03 ms |
+| `balance_checkpoints` + `ledger-maint` | a balance no longer sums an account's whole history | `platform_revenue` balance 1,272 → 0.02 ms |
+| BRIN on `entries.created_at`, `transactions.created_at` | time-range scans (reconciliation) without a B-tree on every write | daily totals 859 → 51 ms |
+| `jit=off` | JIT added ~4 ms to a 0.02 ms query | |
+| account lock `FOR NO KEY UPDATE` | see below | |
+| 16 shards per platform account | the single revenue row capped trips at ~170/s | 800 trips/s at p99 ~21 ms |
+| monthly partitioning | measured, **not adopted**: slower for every query except monthly statements | |
+
+Accepted regression: a driver's monthly statement went from 0.04 to 0.97 ms
+(the planner now combines the covering index with BRIN). It is not on a hot
+path.
+
+### Balance checkpoints
+
+`balance_checkpoints(account_id, last_entry_id, balance)` holds the sum of an
+account's entries with `id ≤ last_entry_id`. A balance read is that sum plus
+the entries after it. An account without a checkpoint just sums everything,
+so checkpoints are optional and can be dropped at any time.
+
+The risk is a checkpoint that skips an entry. IDs are assigned at INSERT, not
+COMMIT. If entry 100 could commit after entry 105 of the same account, a
+checkpoint taken in between would set `last_entry_id = 105`. Entry 100 would
+then be neither in the checkpoint nor in any later tail. It can't happen here
+because two facts hold together:
+
+1. `Post` locks every account it writes until commit, so writes to one account
+   run one after another.
+2. `entries.id` is an identity sequence with `CACHE 1`, so IDs follow real time
+   across sessions. With a larger cache each session pre-allocates a block, and
+   a later insert could get a lower ID.
+
+So within one account, ID order is commit order. The refresh therefore takes
+no lock and never touches the hot path. `TestEntriesSequenceIsUncached` fails
+if someone adds a sequence cache. `TestCheckpointDuringInFlightTransfer` holds
+a transfer open, refreshes, commits, and checks that nothing was lost. The
+upsert only moves `last_entry_id` forward, so concurrent refreshes are
+harmless.
+
+`ledger-maint` scans entries added since its last pass and refreshes accounts
+with ≥ `CHECKPOINT_MIN_NEW_ENTRIES` (default 500) new ones. Riders with a
+handful of entries never get a checkpoint, and they don't need one.
+
+### `FOR NO KEY UPDATE`
+
+The checkpoint upsert has a foreign key to `accounts`, so it takes a
+`KEY SHARE` lock on the account row. `FOR UPDATE` conflicts with that, so a
+refresh would queue behind every in-flight transfer on a hot account. The test
+above deadlocked with `FOR UPDATE`. `FOR NO KEY UPDATE` still excludes other
+writers, which is all the balance check needs, because account keys never
+change.
+
+### Hot accounts: sharding
+
+Under load, every capture locked the one `platform_revenue` row and held it
+through its commit's WAL flush. That allowed one capture per flush, and the
+load test flattened at ~170 trips/s with 18 sessions queued on that tuple.
+Every system account (revenue, promo expense, processor clearing) is now 16 accounts
+(`platform_revenue:USD:00`–`:15`), chosen by `fnv32a(charge_id) mod 16`:
+
+- a refund reverses revenue on the shard its capture credited;
+- payouts shard `processor_clearing` the same way, by payout key;
+- `Service.PlatformBalance` sums the shards. The pre-M4 unsharded account (if
+  present) is included, so no history is lost;
+- the shard count can grow, but not shrink: old shards keep their balances
+  and are still summed.
+
+Each shard is still checkpointed, so a revenue balance is 16 index probes
+rather than one. That is a fair trade for lifting write throughput from ~170
+trips/s past 800.
+
+### Online migrations
+
+`CREATE INDEX CONCURRENTLY` can't run inside a transaction. A migration whose
+first line is `-- migrate:no-transaction` is run one statement at a time,
+outside a transaction, and is recorded only after every statement succeeds.
+Each statement is written to be safe to re-run (`IF NOT EXISTS`/`IF EXISTS`),
+so a crash partway through can simply be retried. A failed concurrent build
+leaves an `INVALID` index behind. `IF NOT EXISTS` would then skip it, so the
+operator must drop it first. That step is manual today.
 
 ## API (M1: JSON over HTTP)
 
@@ -338,6 +432,6 @@ with a different body, 422 insufficient funds.
 | M1 | Ledger core: schema, idempotent posting, outbox table, HTTP API, correctness + property tests | **done** |
 | M2 | Outbox relay → Kafka (Redpanda locally), Protobuf + schema registry, shard-locked relay workers (per-account order), projector consumer with dedup by `entry_id` | **done** |
 | M3 | Fare service: versioned pricing rules in Postgres, in-process rule cache refreshed via LISTEN/NOTIFY, Redis for surge and quotes; gRPC + REST gateway; authorize → capture / void → refund, and payouts, on top of the ledger | **done** |
-| M4 | Scale + tuning: seed 50M+ entries, `EXPLAIN ANALYZE` before/after (covering index, monthly partitions, checkpoints); k6/ghz p50/p99 at target QPS with and without cache | |
+| M4 | Scale + tuning: seed 50M+ entries, `EXPLAIN ANALYZE` before/after (covering index, monthly partitions, checkpoints); k6/ghz p50/p99 at target QPS with and without cache | **done** |
 | M5 | Chaos: kill pods mid-transfer, duplicate Kafka deliveries, Postgres failover; assert zero double charges | |
 | M6 | Nightly reconciliation against a simulated processor feed; drift report + auto-filed issue | |

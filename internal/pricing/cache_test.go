@@ -194,3 +194,25 @@ func TestSurgeFailsOpen(t *testing.T) {
 		t.Fatalf("surge with Redis down = %d, want %d", got, OneX)
 	}
 }
+
+// The uncached source (used only to measure the cache) must agree with it.
+func TestDBSourceMatchesCache(t *testing.T) {
+	pool, _, region := setup(t)
+	ctx := context.Background()
+	v1 := publish(t, pool, rule(region, 100))
+	future := rule(region, 999)
+	future.EffectiveFrom = v1.EffectiveFrom.Add(time.Hour)
+	publish(t, pool, future)
+	c, err := NewCache(ctx, pool, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := DBSource{Pool: pool}
+	for _, at := range []time.Time{v1.EffectiveFrom.Add(-time.Second), v1.EffectiveFrom.Add(time.Second), v1.EffectiveFrom.Add(2 * time.Hour)} {
+		cr, cok, _ := c.Rule(ctx, region, at)
+		dr, dok, err := db.Rule(ctx, region, at)
+		if err != nil || cok != dok || cr.Version != dr.Version || !cr.EffectiveFrom.Equal(dr.EffectiveFrom) {
+			t.Fatalf("at %v: cache (%v, v%d) db (%v, v%d) err %v", at, cok, cr.Version, dok, dr.Version, err)
+		}
+	}
+}

@@ -19,6 +19,9 @@ make run        # ledger API on http://localhost:8080
 make fared      # fare + payments: gRPC :9090, REST :8081
 make relay      # publishes the outbox to Kafka topic ledger.entry_posted
 make projector  # consumes it into the balance_projection table
+make maint      # refreshes balance checkpoints for busy accounts every 30 s
+make bench      # 50M-entry database, EXPLAIN ANALYZE before/after (~15 min, ~15 GB disk)
+make loadtest SCENARIO=trips NAME=trips-800 ARGS="RATE=800 DURATION=30s"   # k6; also quotes, quotes_grpc
 ```
 
 ```sh
@@ -49,6 +52,9 @@ cmd/ledgerd/            ledger HTTP server, graceful shutdown
 cmd/fared/              fare + payments: gRPC, REST gateway, health, reflection
 cmd/outbox-relay/       outbox → Kafka publisher (N workers)
 cmd/balance-projector/  Kafka consumer → balance read model
+cmd/ledger-maint/       balance checkpoint refresher
+cmd/ledger-bench/       50M-entry seeder, EXPLAIN ANALYZE runner, partitioning experiment
+loadtest/               k6 scenarios (quotes REST/gRPC, full trips) and runner script
 proto/                  API and event schemas (source of truth; `make proto` regenerates gen/)
 gen/                    generated Go code (committed)
 internal/db/            embedded SQL migrations + advisory-locked runner
@@ -82,26 +88,73 @@ internal/httpapi/       JSON handlers and error → status mapping
 | `TestCaptureVoidRace` | concurrent captures and voids → one terminal state per charge, every hold empty, wallet paid exactly for the captures |
 | `TestConcurrentRefundsNeverExceedCapture` | 20 × 100 refunds on 1700 paid → exactly 17 succeed |
 | `TestPayoutsNeverOverdraw` | 10 × 400 payouts on 1500 earned → exactly 3 succeed |
+| `TestCheckpointedBalanceMatchesSum` | checkpoint + tail equals the raw sum, before and after new entries |
+| `TestCheckpointDuringInFlightTransfer` | a checkpoint taken while a transfer is uncommitted loses nothing once it commits |
+| `TestEntriesSequenceIsUncached` | the entry ID sequence has `CACHE 1`, which the checkpoint argument depends on |
+| `TestRevenueShards` | 12 captures spread over ≥ 3 revenue shards; a refund debits its capture's shard; the summed platform balance matches |
+| `TestDBSourceMatchesCache` | cache-off pricing (straight from Postgres) gives the same rules as the cache |
 | `TestRESTAndGRPCEndToEnd` | the trip flow over REST and gRPC, including HTTP status + reason for each error class |
 
 Mutation checks (each change made on purpose, test seen failing, change reverted):
 
 | Change | Test that catches it |
 |---|---|
-| drop `FOR UPDATE` from the account lock | overdraw test: 52–54 of 100 spends succeed instead of 33 |
+| drop the account row lock | overdraw test: 52–54 of 100 spends succeed instead of 33 |
 | relay uses row-level `FOR UPDATE SKIP LOCKED` instead of shard locks | order test: "entry 4931 after 5226" |
 | projector skips its dedup check | crash test: projection −6668 vs ledger −3334 |
 | charge row lock (`FOR UPDATE`) removed | refund test: concurrent refunds hit the `refunded ≤ captured` CHECK (the backstop also rolled the money back) |
 | authorize posts to the ledger after committing the charge | atomicity test: failed authorize leaves an orphan charge holding the quote |
+| balance tail reads `id >= last_entry_id` (double-counts one entry) | both checkpoint tests: "balance 217, raw 117" |
+| account lock back to `FOR UPDATE` | in-flight checkpoint test deadlocks (checkpoint FK's `KEY SHARE` waits on the lock) |
 
 ## Numbers
 
-Filled in at M4 (50M-row `EXPLAIN ANALYZE` before/after, p50/p99 at target QPS).
+One laptop (Ryzen 9 7845HX, 16 GB, Docker Desktop on WSL2), with k6 on the
+same machine. Method, caveats and full tables: [docs/benchmarks.md](docs/benchmarks.md).
+
+**Ledger queries at 50M entries** (median ms, `EXPLAIN ANALYZE`, warm):
+
+| Query | Before | After |
+|---|---:|---:|
+| `platform_revenue` balance | 1,271.7 | 0.019 |
+| busiest rider balance | 10.07 | 0.017 |
+| last 50 entries, busiest rider | 37.4 | 0.026 |
+| one day's totals by kind (reconciliation) | 858.9 | 51.1 |
+| one month, typical driver | 0.038 | 0.971 (accepted regression) |
+
+**Trips** (quote → authorize → capture, 30 s at constant arrival rate):
+
+| Rate | One revenue account | 16 revenue shards |
+|---|---|---|
+| 200/s | capture p50 6.9, p99 30.4 ms | p50 6.3, p99 9.1 ms |
+| 400/s | saturated at ~170/s, p99 3.2 s | p50 6.8, p99 11.7 ms |
+| 800/s | saturated, p99 7.4 s | p50 6.9, p99 20.6 ms |
+
+The new ceiling is about 1,390 trips/s and hasn't been profiled yet.
+
+**Quotes** (REST, p50 / p99 ms): at 1000/s, 0.87 / 2.86 with the rule cache
+and 1.00 / 4.07 without. From 2000/s up, p99 is 17–30 ms either way. That tail
+is outside the handler (server-side p99 is 6 ms) and is still open.
+
+Trade-offs taken: monthly partitioning was measured and rejected (slower on
+every query but statements), BRIN instead of a time B-tree, JIT off, and every
+system account sharded 16 ways (16 probes to read revenue in exchange for
+about 8× the peak trip throughput).
 
 ## Use of AI tools
 
-Claude Code wrote the first versions of M1, M2 and M3. They were verified by the
+Claude Code wrote the first versions of M1–M4. They were verified by the
 integration tests above, run against real Postgres and Redpanda with the race
 detector, by the mutation checks, and by manual runs (curl against the API;
 relay and projector binaries against a live outbox; a full trip through
 `fared` with curl, including a rule change picked up live).
+
+For M4, every number in this README comes from a JSON file in `docs/bench/`
+written by the benchmark itself, not copied from a model's output. Each tuning
+claim was checked against a plan change (index used, buffers touched). The
+trip-throughput diagnosis was made from `pg_stat_activity`/`pg_locks` during a
+saturated run, and the fix was confirmed by re-running the same load. Two
+AI-proposed explanations were tested and rejected: request logging as the
+cause of the quote p99 tail, and a first checkpoint design whose correctness
+argument was wrong (replaced by the one in the design doc, which has a test
+for each of its premises).

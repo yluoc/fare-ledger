@@ -566,3 +566,66 @@ func TestExpiredQuoteCannotBeCharged(t *testing.T) {
 		t.Fatalf("other rider's quote: %v", err)
 	}
 }
+
+// Captures spread over the revenue shards; a refund debits the same shard
+// its capture credited; the shards add up to the platform total.
+func TestRevenueShards(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	driver := e.account(ledger.KindDriverPayable)
+	before, err := e.pay.PlatformBalance(ctx, ledger.KindPlatformRevenue, "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards := map[string]bool{}
+	var commission int64
+	var first *payments.Charge
+	for i := range 12 {
+		c := e.mustAuthorize(e.quote("rider-1", false), e.wallet(5000))
+		c, err := e.pay.Capture(ctx, c.ID, driver, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = c
+		}
+		commission += pricing.Commission(c.CapturedFare, 2500)
+		for acct, amt := range e.legs("charge:" + c.ID + ":capture") {
+			if amt == pricing.Commission(c.CapturedFare, 2500) && acct != driver {
+				shards[acct] = true
+			}
+		}
+	}
+	if len(shards) < 3 {
+		t.Fatalf("12 captures used %d revenue shards", len(shards))
+	}
+	r, err := e.pay.Refund(ctx, first.ID, e.key(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r
+	var capShard, refundShard string
+	for acct, amt := range e.legs("charge:" + first.ID + ":capture") {
+		if amt == pricing.Commission(first.CapturedFare, 2500) {
+			capShard = acct
+		}
+	}
+	rows, _ := e.pool.Query(ctx, `SELECT e.account_id::text FROM refunds r JOIN entries e
+		ON e.transaction_id = r.ledger_transaction_id WHERE r.charge_id = $1::text::uuid AND e.amount < 0`, first.ID)
+	for rows.Next() {
+		_ = rows.Scan(&refundShard)
+	}
+	rows.Close()
+	if capShard == "" || capShard != refundShard {
+		t.Fatalf("capture credited %q, refund debited %q", capShard, refundShard)
+	}
+	after, err := e.pay.PlatformBalance(ctx, ledger.KindPlatformRevenue, "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Other test processes may capture concurrently, so only check that our
+	// own captures and refund are reflected (>=), not an exact total.
+	if after-before < commission-100 {
+		t.Fatalf("platform revenue grew by %d, our captures alone added %d", after-before, commission-100)
+	}
+}

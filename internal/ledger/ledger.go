@@ -87,10 +87,17 @@ type dbtx interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+// balance is the account's checkpoint (if any) plus the entries after it.
+// One statement, so the checkpoint and the tail come from one snapshot.
 func balance(ctx context.Context, q querier, accountID string) (int64, error) {
 	var b int64
-	err := q.QueryRow(ctx,
-		`SELECT coalesce(sum(amount), 0)::bigint FROM entries WHERE account_id = $1::text::uuid`,
+	err := q.QueryRow(ctx, `
+		SELECT coalesce(cp.balance, 0) + coalesce((
+			SELECT sum(e.amount) FROM entries e
+			WHERE e.account_id = $1::text::uuid AND e.id > coalesce(cp.last_entry_id, 0)
+		), 0)::bigint
+		FROM (SELECT 1) AS one
+		LEFT JOIN balance_checkpoints cp ON cp.account_id = $1::text::uuid`,
 		accountID,
 	).Scan(&b)
 	return b, err
@@ -160,7 +167,12 @@ func (l *Ledger) PostTx(ctx context.Context, tx pgx.Tx, req TransferRequest) (*T
 
 	// 2. Lock every account row, in account-ID order so two transfers over
 	//    the same accounts can never deadlock. The lock serialises the
-	//    balance check below against concurrent spends from the same account.
+	//    balance check below against concurrent spends from the same account,
+	//    and makes each account's entry IDs increase in commit order (which
+	//    balance checkpoints rely on). FOR NO KEY UPDATE, not FOR UPDATE: it
+	//    still excludes other writers, but does not block foreign-key checks
+	//    (KEY SHARE) from rows referencing the account, such as a new charge
+	//    or a balance checkpoint.
 	ids := make([]string, len(legs))
 	for i, leg := range legs {
 		ids[i] = leg.AccountID
@@ -170,7 +182,7 @@ func (l *Ledger) PostTx(ctx context.Context, tx pgx.Tx, req TransferRequest) (*T
 		FROM accounts
 		WHERE id = ANY($1::text[]::uuid[])
 		ORDER BY id
-		FOR UPDATE`, ids)
+		FOR NO KEY UPDATE`, ids)
 	if err != nil {
 		return nil, err
 	}

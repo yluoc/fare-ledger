@@ -12,7 +12,7 @@ GO ?= docker run --rm --network host --user $(shell id -u):$(shell id -g) \
 	-e SCHEMA_REGISTRY_URL=$(SCHEMA_REGISTRY_URL) -e REDIS_ADDR=$(REDIS_ADDR) \
 	golang:1.26 go
 
-.PHONY: up down test test-unit run fared relay projector proto tidy vet
+.PHONY: up down test test-unit run fared relay projector maint proto tidy vet bench loadtest
 
 up:
 	docker compose up -d --wait
@@ -63,3 +63,29 @@ projector: up
 proto:
 	docker run --rm --user $(shell id -u):$(shell id -g) -e HOME=/tmp \
 		-v $(CURDIR):/workspace -w /workspace bufbuild/buf:latest generate
+
+# Keeps balance checkpoints of busy accounts current.
+maint: up
+	$(GO) run ./cmd/ledger-maint
+
+# Query benchmarks on a separate 50M-entry database (about 15 minutes; needs
+# ~15 GB of disk). Results: docs/bench/{baseline,tuned,partitioned}.json.
+BENCH_DATABASE_URL ?= postgres://ledger:ledger@localhost:55432/ledger_bench?sslmode=disable
+BENCH = docker run --rm --network host --user $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src \
+	-e BENCH_DATABASE_URL=$(BENCH_DATABASE_URL) golang:1.26 /src/.cache/bin/ledger-bench
+bench: up
+	$(GO) build -o /src/.cache/bin/ledger-bench ./cmd/ledger-bench
+	docker compose exec -T postgres psql -U ledger -c 'DROP DATABASE IF EXISTS ledger_bench' -c 'CREATE DATABASE ledger_bench'
+	$(BENCH) seed -entries 50000000
+	$(BENCH) explain -label baseline
+	$(BENCH) migrate
+	$(BENCH) checkpoints
+	$(BENCH) explain -label tuned
+	$(BENCH) partition
+	$(BENCH) explain -label partitioned -table entries_by_month
+
+# Load tests (k6). e.g. make loadtest SCENARIO=quotes NAME=quotes-cache-on ARGS="RATE=2000"
+SCENARIO ?= quotes
+NAME ?= $(SCENARIO)
+loadtest: up
+	loadtest/run.sh $(SCENARIO) $(NAME) $(ARGS)

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -106,4 +107,30 @@ func loadSnapshot(ctx context.Context, pool *pgxpool.Pool) (*Snapshot, error) {
 		s.promos[p.Code] = p
 	}
 	return s, rows.Err()
+}
+
+// DBSource reads rules and promos from Postgres on every call. It exists to
+// measure what the in-process cache saves (PRICING_CACHE=off in fared).
+type DBSource struct{ Pool *pgxpool.Pool }
+
+func (d DBSource) Rule(ctx context.Context, region string, t time.Time) (Rule, bool, error) {
+	var r Rule
+	err := d.Pool.QueryRow(ctx, `SELECT `+ruleColumns+` FROM pricing_rules
+		WHERE region = $1 AND effective_from <= $2
+		ORDER BY effective_from DESC, version DESC LIMIT 1`, region, t).Scan(ruleDest(&r)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Rule{}, false, nil
+	}
+	return r, err == nil, err
+}
+
+func (d DBSource) Promo(ctx context.Context, code string) (Promo, bool, error) {
+	var p Promo
+	err := d.Pool.QueryRow(ctx, `SELECT code, percent_off_bps, max_discount, currency, valid_from, valid_until
+		FROM promos WHERE code = $1`, code).Scan(&p.Code, &p.PercentOffBps, &p.MaxDiscount, &p.Currency,
+		&p.ValidFrom, &p.ValidUntil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Promo{}, false, nil
+	}
+	return p, err == nil, err
 }
