@@ -6,15 +6,17 @@
 #   db-stall        freeze the Postgres primary (docker pause) for 5 s every 15 s
 #   kafka-restart   kill Redpanda for 5 s every 30 s
 #   failover-sync   a third of the way in, the standby falls 3 s behind, the
-#                   primary is killed, the standby promoted (synchronous replication)
+#                   primary is killed, the standby becomes the new primary
+#                   (synchronous replication)
 #   failover-async  the same with asynchronous replication (the Postgres default)
 #   everything      app-crash + db-stall + kafka-restart together, then failover-sync
-#   kafka-unsafe    kafka-restart with Redpanda acking before fsync (dev-container
-#                   defaults); verifies, re-publishes from the outbox, verifies again
+#   kafka-unsafe    kafka-restart, but Redpanda says "ok" (acks) before it writes
+#                   to disk with fsync (dev-container defaults); verifies,
+#                   publishes again from the outbox, verifies again
 #
-# Starts a fresh chaos stack (chaos/docker-compose.yml), runs the workload
-# while injecting the faults, lets the system recover, runs the verifier and
-# tears the stack down (KEEP=1 keeps it). Results: out/chaos/<scenario>.*
+# Starts a new chaos stack (chaos/docker-compose.yml), runs the workload
+# while adding the faults, lets the system recover, runs the verifier and
+# removes the stack (KEEP=1 keeps it). Results: out/chaos/<scenario>.*
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scenario=${1:?scenario}
@@ -27,9 +29,10 @@ sync=on
 export KAFKA_PROFILE=durable KAFKA_BYPASS_FSYNC=false
 [[ $scenario == kafka-unsafe ]] && KAFKA_PROFILE=unsafe KAFKA_BYPASS_FSYNC=true
 dc() { docker compose -p fareledger-chaos -f chaos/docker-compose.yml "$@"; }
-# Faults go through plain docker, not compose: `compose start` also starts a
-# service's dependencies, and an early version of this script brought the
-# killed primary back that way, as a second writable primary (docs/chaos.md).
+# Faults use plain docker, not compose: `compose start` also starts the
+# services a service depends on. An early version of this script brought the
+# killed primary back that way, as a second primary that took writes
+# (docs/chaos.md).
 ctr() { echo "fareledger-chaos-$1-1"; }
 log() { echo "$(date +%T) $*" | tee -a "$out/$scenario-faults.log"; }
 
@@ -71,7 +74,7 @@ crash_loop() {
     local svc=(fared fared relay projector); svc=${svc[RANDOM % 4]}
     log "kill -9 $svc"
     docker kill -s KILL "$(ctr "$svc")" >/dev/null 2>&1 || true
-    # restart: always brings it back; start is a no-op if it already did.
+    # restart: always brings it back; start does nothing if it is already back.
     sleep 1; docker start "$(ctr "$svc")" >/dev/null 2>&1 || true
   done
 }
@@ -93,17 +96,18 @@ kafka_loop() {
 }
 failover() { # at: seconds into the run
   sleep "$1"
-  # The standby falls 3 s behind first (a network blip or a slow disk), as
-  # it might when a primary dies for real. Synchronous commits stall for those
-  # 3 s; asynchronous ones keep being acknowledged.
+  # First the standby falls 3 s behind (a short network problem or a slow
+  # disk), as can happen when a primary really dies. Synchronous commits wait
+  # for those 3 s; asynchronous ones are still confirmed to the client.
   log "pause pg-standby (replication lag)"
   docker pause "$(ctr pg-standby)" >/dev/null
   sleep 3
   log "kill -9 pg-primary"
   docker kill -s KILL "$(ctr pg-primary)" >/dev/null
   docker unpause "$(ctr pg-standby)" >/dev/null
-  # Fencing: the old primary must never come back as a primary. Removing the
-  # container is this stack's STONITH; Patroni & co. use a leader lock.
+  # Fencing: the old primary must never come back as a primary. Here we do it
+  # by removing the container (this stack's STONITH, "shoot the other node");
+  # Patroni and similar tools use a leader lock instead.
   docker rm -f "$(ctr pg-primary)" >/dev/null
   sleep 2
   docker exec "$(ctr pg-standby)" psql -U ledger -d ledger -qAtc "SELECT pg_promote()" >/dev/null
@@ -130,7 +134,7 @@ esac
 wait $wl || { log "workload failed"; cat "$out/$scenario-workload.log"; exit 1; }
 for p in "${pids[@]}"; do wait "$p" || true; done
 log "workload done; faults stopped; verifying"
-# A paused or killed dependency must be back before verifying.
+# A paused or killed dependency must be running again before we verify.
 docker unpause "$(ctr pg-primary)" >/dev/null 2>&1 || true
 for c in redpanda fared relay projector; do docker start "$(ctr $c)" >/dev/null 2>&1 || true; done
 

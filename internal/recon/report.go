@@ -16,7 +16,7 @@ type Report struct {
 	Changed int       `json:"changed"` // items whose state this run changed
 
 	Matched     int64             `json:"matched_items"`
-	Pending     Bucket            `json:"pending"` // unmatched, still within grace: timing, not yet a problem
+	Pending     Bucket            `json:"pending"` // unmatched, but still within grace: only a timing gap, not a problem yet
 	Breaks      map[string]Bucket `json:"breaks"`
 	NewBreaks   []BreakLine       `json:"new_breaks"`
 	Stale       []BreakLine       `json:"stale_breaks"`
@@ -32,7 +32,7 @@ type Report struct {
 type LoadStats struct {
 	LedgerMovements int   `json:"ledger_movements"`
 	FeedRows        int   `json:"feed_rows"`
-	PreCutover      int   `json:"pre_cutover_rows"` // skipped: event before the first reconciled day
+	PreCutover      int   `json:"pre_cutover_rows"` // skipped: event is before the first reconciled day
 	LedgerQueryMs   int64 `json:"ledger_query_ms"`
 }
 
@@ -51,12 +51,12 @@ type BreakLine struct {
 	Since    time.Time `json:"since"`
 }
 
-// Drift is what the processor_clearing account says minus what the
-// processor's files say, over every reconciled day. It is fully explained
-// by the unmatched items (matched pairs cancel), split into pending timing
-// and breaks. LoadGap compares the loaded ledger items with the ledger
-// itself; non-zero means a day in the window was never reconciled or an
-// item failed to load.
+// Drift is the total on the processor_clearing account minus the total in
+// the processor's files, over every reconciled day. The unmatched items
+// explain all of it (matched pairs cancel out). It is split into pending
+// (timing) and breaks. LoadGap compares the loaded ledger items with the
+// ledger itself. If it is not zero, a day in the window was never
+// reconciled, or an item failed to load.
 type Drift struct {
 	From           time.Time `json:"from"`
 	LedgerTotal    int64     `json:"ledger_total"`
@@ -74,7 +74,7 @@ type IntegrityCheck struct {
 	Ms     int64  `json:"ms"`
 }
 
-// NeedsAttention: something a person has to look at today.
+// NeedsAttention: true when there is something a person must look at today.
 func (r *Report) NeedsAttention() bool {
 	if len(r.NewBreaks) > 0 || len(r.Stale) > 0 || r.Drift.LoadGap != 0 {
 		return true
@@ -158,8 +158,8 @@ func buildReport(ctx context.Context, tx pgx.Tx, date time.Time, staleAfter int)
 	return r, err
 }
 
-// integrity re-checks the ledger's own invariants for the day, independently
-// of the triggers that enforce them at write time.
+// integrity checks the ledger's own invariants for the day again. It does
+// not depend on the triggers that enforce them at write time.
 func integrity(ctx context.Context, tx pgx.Tx, date time.Time) ([]IntegrityCheck, error) {
 	var out []IntegrityCheck
 	run := func(name, sql string, ok func(int64) bool, detail string, args ...any) error {
@@ -184,8 +184,9 @@ func integrity(ctx context.Context, tx pgx.Tx, date time.Time) ([]IntegrityCheck
 		zero, "all entries sum to %d", nil...); err != nil {
 		return nil, err
 	}
-	// A wrong checkpoint would make every balance read of that account wrong
-	// while the entries themselves are fine; sample some and re-sum.
+	// A wrong checkpoint would make every balance read of that account wrong,
+	// even though the entries themselves are fine. So pick some at random and
+	// add up their entries again.
 	if err := run("checkpoints_match_entries", `SELECT count(*) FROM (SELECT * FROM balance_checkpoints ORDER BY random() LIMIT 20) cp
 			WHERE cp.balance <> (SELECT coalesce(sum(e.amount), 0) FROM entries e
 				WHERE e.account_id = cp.account_id AND e.id <= cp.last_entry_id)`,
@@ -195,7 +196,7 @@ func integrity(ctx context.Context, tx pgx.Tx, date time.Time) ([]IntegrityCheck
 	return out, nil
 }
 
-// Issue renders the report as an issue for whoever is on call.
+// Issue turns the report into an issue for the person who is on call.
 func (r *Report) Issue() Issue {
 	day := r.Date.Format(time.DateOnly)
 	var parts []string
@@ -228,7 +229,7 @@ func money(cents int64) string {
 	return fmt.Sprintf("%s%d.%02d", sign, cents/100, cents%100)
 }
 
-// Markdown is the drift report.
+// Markdown returns the drift report as Markdown.
 func (r *Report) Markdown() string {
 	var b strings.Builder
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }

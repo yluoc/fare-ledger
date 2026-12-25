@@ -15,13 +15,13 @@ import (
 	"fareledger/internal/db"
 )
 
-// TestConcurrentMigratorsOnEmptyDatabase starts several migrators at once
-// against a new database, as replicas starting together on a fresh
-// environment would. Migration 0004 builds indexes CONCURRENTLY, which waits
-// for every transaction holding an older snapshot. A migrator blocked inside
-// `SELECT pg_advisory_lock()` is such a transaction, and it waits for the lock
-// holder: a deadlock that Postgres breaks by cancelling one side, which can
-// leave an INVALID index behind.
+// TestConcurrentMigratorsOnEmptyDatabase starts several migrators at the same
+// time on a new database, like replicas that start together in a new
+// environment. Migration 0004 builds indexes CONCURRENTLY, which waits for
+// every transaction that holds an older snapshot. A migrator that is waiting
+// inside `SELECT pg_advisory_lock()` is such a transaction, and it waits for
+// the lock holder. That is a deadlock. Postgres breaks it by cancelling one
+// side, and this can leave an INVALID index behind.
 func TestConcurrentMigratorsOnEmptyDatabase(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {

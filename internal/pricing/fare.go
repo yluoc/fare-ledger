@@ -1,7 +1,9 @@
 // Package pricing computes trip fares from versioned rules.
 //
-// All money is int64 minor units. Every division rounds half up, at a fixed
-// point in the calculation, so the same inputs always give the same cents.
+// All money is int64 minor units (cents). Every division rounds half up, at
+// a fixed step in the calculation, so the same inputs always give the same
+// cents. Rates like surge and commission are in basis points
+// (1 bp = 0.01%, so 10000 bp = 1.0x or 100%).
 package pricing
 
 import (

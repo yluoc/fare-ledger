@@ -23,10 +23,10 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// LedgerMovements returns the processor-facing entries posted on date (UTC).
-// entries.created_at is the transaction's timestamp
-// (TestEntriesShareTransactionTimestamp), so the day is cut on entries and
-// can use their BRIN index.
+// LedgerMovements returns the entries that move money to or from the
+// processor, posted on date (UTC). entries.created_at is the same as the
+// transaction's timestamp (TestEntriesShareTransactionTimestamp), so we
+// filter the day on entries, and the query can use their BRIN index.
 func LedgerMovements(ctx context.Context, q querier, date time.Time) ([]LedgerMovement, error) {
 	rows, err := q.Query(ctx, `
 		SELECT e.id, t.idempotency_key, t.kind, e.amount, e.currency
@@ -45,7 +45,8 @@ func LedgerMovements(ctx context.Context, q querier, date time.Time) ([]LedgerMo
 }
 
 // clearingTotal sums processor_clearing entries posted in [from, to] (dates,
-// inclusive), straight from the ledger, to check that loading lost nothing.
+// both included), read directly from the ledger. We use it to check that
+// loading did not lose anything.
 func clearingTotal(ctx context.Context, q querier, from, to time.Time) (int64, error) {
 	var n int64
 	err := q.QueryRow(ctx, `

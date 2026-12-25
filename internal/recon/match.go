@@ -1,14 +1,17 @@
-// Package recon reconciles the ledger's processor-facing money against the
-// payment processor's settlement files, once per business date.
+// Package recon does reconciliation: once per business date, it compares
+// the ledger's money that goes to or from the processor with the payment
+// processor's settlement files.
 //
 // Both sides become items (table recon_items). A ledger item is one entry on
-// a processor_clearing account; a processor item is one settlement-file row.
+// a processor_clearing account (the account for money in transit to or from
+// the processor). A processor item is one row of a settlement file.
 // Items are matched on the merchant reference (our idempotency key) and on
 // amount, signed as it appears on the clearing account. An item that stays
-// unmatched past a grace period becomes a break; some breaks need no grace
-// (a wrong amount is wrong today). Breaks stay open across runs until a
-// later run matches them, so a settlement that is a day late resolves on its
-// own and a real discrepancy is reported until someone fixes it.
+// unmatched longer than a grace period becomes a break (a problem to fix).
+// Some breaks need no grace period (a wrong amount is already wrong today).
+// Breaks stay open from run to run until a later run matches them. So a
+// settlement that comes a day late fixes itself, and a real difference is
+// reported until someone fixes it.
 package recon
 
 import (
@@ -34,16 +37,16 @@ const (
 
 // Break types.
 const (
-	MissingInProcessor   = "missing_in_processor"   // we booked it, the processor never settled it
-	MissingInLedger      = "missing_in_ledger"      // the processor settled it, we never booked it
+	MissingInProcessor   = "missing_in_processor"   // we booked it, but the processor never settled it
+	MissingInLedger      = "missing_in_ledger"      // the processor settled it, but we never booked it
 	AmountMismatch       = "amount_mismatch"        // both sides have it, with different amounts
 	DuplicateInProcessor = "duplicate_in_processor" // settled twice
-	UnbookedChargeback   = "unbooked_chargeback"    // the processor reversed a charge we haven't reversed
+	UnbookedChargeback   = "unbooked_chargeback"    // the processor reversed a charge, but we haven't reversed it
 	DuplicateInLedger    = "duplicate_in_ledger"    // two clearing entries under one reference
 )
 
-// ChargebackKeyPrefix: a chargeback is matched against a ledger reversal
-// posted with idempotency key "chargeback:<processor txn id>".
+// ChargebackKeyPrefix: a chargeback is matched with a ledger reversal that
+// was posted with idempotency key "chargeback:<processor txn id>".
 const ChargebackKeyPrefix = "chargeback:"
 
 type Item struct {
@@ -63,15 +66,15 @@ type Item struct {
 type Change struct {
 	ID          int64
 	Status      Status
-	BreakType   string // kept on a late match, as history
+	BreakType   string // kept when a break is matched late, as history
 	MatchedWith int64
 	NewBreak    bool // became a break in this run
-	Closed      bool // was a break, matched in this run
+	Closed      bool // was a break, and got matched in this run
 }
 
-// Match decides the state of every given item as of runDate. items must
-// contain every item, matched or not, for each match key that has an
-// unmatched item: earlier matches are what make a new row a duplicate.
+// Match decides the state of every given item on runDate. For each match key
+// that has an unmatched item, items must hold every item with that key,
+// matched or not: a new row is a duplicate only because of earlier matches.
 // Unmatched items older than grace days become breaks.
 func Match(items []Item, runDate time.Time, grace int) []Change {
 	type group struct{ ledger, processor []*Item }
@@ -116,9 +119,9 @@ func Match(items []Item, runDate time.Time, grace int) []Change {
 		byID(g.ledger)
 		byID(g.processor)
 
-		// Items already settled stay as they are: matched pairs, and
+		// Items that are already decided stay as they are: matched pairs, and
 		// mismatch pairs (a wrong amount is fixed by a ledger adjustment,
-		// not by re-pairing).
+		// not by pairing the items in a new way).
 		paired := false
 		var lu, pu []*Item
 		for _, it := range g.ledger {
@@ -136,8 +139,8 @@ func Match(items []Item, runDate time.Time, grace int) []Change {
 			}
 		}
 
-		// Pair equal amounts first, then whatever is left one-to-one as
-		// mismatches.
+		// First pair items with equal amounts. Then pair what is left one to
+		// one, as mismatches.
 		usedP := make([]bool, len(pu))
 		var restL []*Item
 		for _, l := range lu {

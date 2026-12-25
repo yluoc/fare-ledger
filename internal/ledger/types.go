@@ -18,20 +18,22 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency key reused with a different request")
 )
 
-// Account kinds. Only processor_clearing (money owed to/from the outside
-// world) is normally allowed to go negative.
+// Account kinds. Normally only processor_clearing (money owed to or from the
+// outside world) is allowed to go negative.
 const (
 	KindRiderWallet       = "rider_wallet"
 	KindDriverPayable     = "driver_payable"
 	KindPlatformRevenue   = "platform_revenue"
 	KindPromoExpense      = "promo_expense"
 	KindProcessorClearing = "processor_clearing"
-	// KindRiderHold holds authorized-but-not-captured money, one per wallet.
+	// KindRiderHold keeps money that is authorized but not captured yet. There
+	// is one per wallet.
 	KindRiderHold = "rider_hold"
 )
 
 const (
-	// MaxLegs and MaxAmount together guarantee the leg sum cannot overflow int64.
+	// MaxLegs and MaxAmount together make sure the sum of legs can never
+	// overflow int64.
 	MaxLegs      = 64
 	MaxAmount    = int64(1) << 53
 	maxKeyLength = 255
@@ -51,7 +53,7 @@ type Account struct {
 }
 
 // Leg is one side of a transfer: a signed amount in minor units.
-// Positive increases the account's balance, negative decreases it.
+// Positive makes the account's balance go up, negative makes it go down.
 type Leg struct {
 	AccountID string `json:"account_id"`
 	Amount    int64  `json:"amount"`
@@ -72,7 +74,7 @@ type Transaction struct {
 	Legs           []Leg     `json:"legs"`
 	CreatedAt      time.Time `json:"created_at"`
 	// Replayed is true when this call matched an earlier request with the
-	// same idempotency key and nothing new was written.
+	// same idempotency key, so nothing new was written.
 	Replayed bool `json:"-"`
 }
 
@@ -82,7 +84,7 @@ func invalid(format string, args ...any) error {
 
 func ValidAccountID(id string) bool { return uuidRE.MatchString(id) }
 
-// Validate checks everything that can be checked without the database.
+// Validate checks everything we can check without the database.
 func (r TransferRequest) Validate() error {
 	switch {
 	case r.IdempotencyKey == "":
@@ -120,9 +122,10 @@ func (r TransferRequest) Validate() error {
 	return nil
 }
 
-// sortedLegs returns a copy with lower-case account IDs, ordered by ID. Leg
-// order carries no meaning, so it is normalised for hashing and lock ordering
-// (lower-case hex sorts the same as Postgres orders uuid values).
+// sortedLegs returns a copy with lower-case account IDs, sorted by ID. The
+// order of legs means nothing, so we put them in one fixed order for hashing
+// and for lock ordering. (Lower-case hex sorts the same way Postgres sorts
+// uuid values.)
 func (r TransferRequest) sortedLegs() []Leg {
 	legs := make([]Leg, len(r.Legs))
 	for i, l := range r.Legs {
@@ -132,8 +135,8 @@ func (r TransferRequest) sortedLegs() []Leg {
 	return legs
 }
 
-// Hash fingerprints the request body so a reused key with a different body
-// is detected instead of silently replaying the old result.
+// Hash makes a fingerprint of the request body. If a key is reused with a
+// different body, we catch it, instead of quietly returning the old result.
 func (r TransferRequest) Hash() []byte {
 	h := sha256.New()
 	writeField := func(s string) {

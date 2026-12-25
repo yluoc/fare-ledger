@@ -91,9 +91,10 @@ func run(log *slog.Logger) error {
 		if err != nil {
 			return out, err
 		}
-		// Read-your-writes for the publisher: the NOTIFY reload is async, so
-		// a quote sent right after publishing could still miss the new rule.
-		// Other instances catch up within milliseconds via NOTIFY.
+		// Read-your-writes for the publisher: the NOTIFY reload runs in the
+		// background, so a quote sent right after publishing could still miss
+		// the new rule. Reload here so this instance sees it at once. Other
+		// instances get it a few milliseconds later via NOTIFY.
 		return out, cache.Reload(ctx)
 	})
 
@@ -127,7 +128,7 @@ func run(log *slog.Logger) error {
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
-	hs.Shutdown() // report NOT_SERVING so load balancers drain us
+	hs.Shutdown() // report NOT_SERVING so load balancers stop sending us traffic
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = hsrv.Shutdown(shutdownCtx)

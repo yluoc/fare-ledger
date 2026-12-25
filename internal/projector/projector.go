@@ -1,13 +1,15 @@
-// Package projector consumes ledger.entry_posted and maintains
-// balance_projection, a read model of account balances.
+// Package projector reads ledger.entry_posted events and keeps
+// balance_projection up to date. balance_projection is a read model of
+// account balances (a copy of the data, shaped for fast reads).
 //
-// Kafka delivery is at-least-once (see package outbox), so the projector makes
-// each event take effect exactly once: in one DB transaction per poll it
-// records the entry IDs in projector_applied_entries and applies the amounts
-// of only those whose insert was new. Offsets are committed to Kafka after the DB commit; a crash
-// in between replays the records, and the dedup table absorbs them.
+// Kafka delivery is at-least-once (see package outbox): the same event can
+// come more than once. So the projector makes each event count exactly once.
+// For each poll, in one DB transaction, it saves the entry IDs in
+// projector_applied_entries, and adds the amounts only for IDs that were new.
+// Offsets are committed to Kafka after the DB commit. If we crash between
+// the two, the records are read again, and the dedup table ignores them.
 //
-// Summing is order-independent, so the projection is correct even if
+// A sum does not depend on order, so the projection is correct even if
 // duplicates arrive out of order.
 package projector
 
@@ -34,14 +36,14 @@ func New(pool *pgxpool.Pool, codec *events.Codec, log *slog.Logger) *Projector {
 	return &Projector{pool: pool, codec: codec, log: log}
 }
 
-// ApplyBatch applies a batch of events in one transaction and reports how
-// many were new and how many were duplicates. One transaction per poll, not
-// per event: with synchronous replication every commit waits for the
-// standby, and a commit per event capped the projector at a few hundred
-// entries/s, far behind the ledger (docs/chaos.md).
+// ApplyBatch applies a batch of events in one transaction. It returns how
+// many were new and how many were duplicates. We use one transaction per
+// poll, not per event: with synchronous replication every commit waits for
+// the standby. With a commit per event, the projector could do only a few
+// hundred entries/s, far slower than the ledger (docs/chaos.md).
 func (p *Projector) ApplyBatch(ctx context.Context, evs []*ledgerv1.EntryPosted) (applied, dups int64, err error) {
-	// Deduplicate within the batch first, so the SQL below only has to
-	// deduplicate against earlier batches.
+	// Remove duplicates inside the batch first. Then the SQL below only has
+	// to remove duplicates of earlier batches.
 	seen := make(map[int64]bool, len(evs))
 	var ids, amounts []int64
 	var accounts []string
@@ -64,9 +66,9 @@ func (p *Projector) ApplyBatch(ctx context.Context, evs []*ledgerv1.EntryPosted)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
 
-	// Only entries whose ID was newly recorded are summed into balances.
-	// Upserts go in account order so two projectors sharing accounts can't
-	// deadlock.
+	// Only entries whose ID was saved for the first time are added to
+	// balances. Upserts run in account order, so two projectors that touch
+	// the same accounts can't deadlock.
 	var n int64
 	err = tx.QueryRow(ctx, `
 		WITH ev AS (
@@ -105,12 +107,12 @@ type Stats struct {
 	DataLoss int64
 }
 
-// Run consumes with cl until ctx is cancelled or a record fails. cl must be a
-// group consumer created with kgo.DisableAutoCommit and kgo.BlockRebalanceOnPoll.
-// onBatch, if non-nil, is called after each committed batch.
+// Run reads records with cl until ctx is cancelled or a record fails. cl must
+// be a group consumer created with kgo.DisableAutoCommit and kgo.BlockRebalanceOnPoll.
+// onBatch, if not nil, is called after each committed batch.
 func (p *Projector) Run(ctx context.Context, cl *kgo.Client, onBatch func(Stats)) error {
-	// With BlockRebalanceOnPoll, every return path must allow rebalancing,
-	// or cl.Close() blocks forever trying to leave the group.
+	// With BlockRebalanceOnPoll, every way of returning must allow
+	// rebalancing. If not, cl.Close() waits forever trying to leave the group.
 	defer cl.AllowRebalance()
 	var stats Stats
 	for {
@@ -122,14 +124,14 @@ func (p *Projector) Run(ctx context.Context, cl *kgo.Client, onBatch func(Stats)
 			var joined []error
 			for _, e := range errs {
 				// Data loss means the broker lost records it had acknowledged
-				// (seen in M5 with Redpanda's write caching). The client has
-				// already reset to the new end of the log, and the records
-				// after it are new ones we must still apply, so stop here and
-				// it would crash-loop on the same offset forever. The lost
-				// records can't be re-read from Kafka: the fix is to
-				// re-publish them from the outbox (`outbox-relay republish`),
-				// and dedup absorbs whatever wasn't lost. Hence ERROR: this
-				// needs an operator.
+				// (we saw this in M5 with Redpanda's write caching). The client
+				// has already reset to the new end of the log, and the records
+				// after it are new ones we must still apply. If we stopped
+				// here, it would crash-loop on the same offset forever. The
+				// lost records can't be read again from Kafka. The fix is to
+				// publish them again from the outbox (`outbox-relay
+				// republish`), and dedup ignores the ones that were not lost.
+				// That is why we log at ERROR: a person (operator) must act.
 				var loss *kgo.ErrDataLoss
 				if errors.As(e.Err, &loss) {
 					stats.DataLoss++
@@ -167,8 +169,8 @@ func (p *Projector) Run(ctx context.Context, cl *kgo.Client, onBatch func(Stats)
 			stats.Duplicates += dups
 		}
 		if err != nil {
-			// Offsets for this poll are not committed: a restart reprocesses
-			// them and the dedup table makes that safe.
+			// Offsets for this poll are not committed. After a restart they are
+			// processed again, and the dedup table makes that safe.
 			return err
 		}
 		if err := cl.CommitUncommittedOffsets(ctx); err != nil && ctx.Err() == nil {

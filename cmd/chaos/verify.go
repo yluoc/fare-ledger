@@ -20,7 +20,7 @@ import (
 	"fareledger/internal/pricing"
 )
 
-// Check is one invariant and the evidence against it.
+// Check is one invariant and the evidence (examples) that break it.
 type Check struct {
 	Name       string   `json:"name"`
 	Claim      string   `json:"claim"`
@@ -125,7 +125,7 @@ func verify(args []string) (bool, error) {
 		return false, err
 	}
 
-	// ------------------------------------------------- client belief vs database
+	// ------------------------------------------- what the client thinks vs database
 	lost := check("acknowledged_writes_durable",
 		"every call the client saw succeed is in the database with the same values")
 	falseNeg := check("rejections_are_final",
@@ -199,8 +199,8 @@ func verify(args []string) (bool, error) {
 	}
 
 	// --------------------------------------------------------------- the money
-	// Expected balances are computed from charges/refunds/payouts rows with
-	// the fare formula, independently of the ledger entries they are
+	// Expected balances are computed from the charges/refunds/payouts rows
+	// with the fare formula. They do not use the ledger entries they are
 	// compared against.
 	double := check("no_double_charges",
 		"each wallet's ledger balance = funding - captured - open holds + refunds")

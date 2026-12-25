@@ -1,4 +1,5 @@
-// Command balance-projector consumes ledger.entry_posted into balance_projection.
+// Command balance-projector reads ledger.entry_posted events and applies them
+// to balance_projection.
 package main
 
 import (

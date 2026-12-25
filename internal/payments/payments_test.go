@@ -1,9 +1,9 @@
 package payments_test
 
-// Integration tests: need DATABASE_URL and REDIS_ADDR, skipped otherwise.
-// System accounts (platform revenue etc.) are shared by every test and test
-// process, so tests check them through the legs of their own ledger
-// transactions, never through absolute balances.
+// Integration tests: they need DATABASE_URL and REDIS_ADDR, and are skipped
+// if those are not set. System accounts (platform revenue etc.) are shared by
+// every test and every test process. So tests check them only through the
+// legs of their own ledger transactions, never through total balances.
 
 import (
 	"context"
@@ -40,8 +40,9 @@ type env struct {
 	seq    atomic.Int64
 }
 
-// setup publishes the design doc's example rule (base 250, 120/km, 30/min,
-// fee 200, min 700, commission 25%) for a fresh region and sets 1.5x surge.
+// setup publishes the example rule from the design doc (base 250, 120/km,
+// 30/min, fee 200, min 700, commission 25%) for a new region and sets 1.5x
+// surge.
 func setup(t *testing.T) *env {
 	t.Helper()
 	dsn, raddr := os.Getenv("DATABASE_URL"), os.Getenv("REDIS_ADDR")
@@ -236,7 +237,7 @@ func TestAuthorizeCaptureWithPromo(t *testing.T) {
 		t.Fatalf("capture legs %v (revenue %d, promo %d)", legs, revenue, promo)
 	}
 
-	// Retrying the same capture is a no-op; a different one is refused.
+	// Retrying the same capture does nothing; a different capture is refused.
 	again, err := e.pay.Capture(ctx, c.ID, driver, 2000)
 	if err != nil || !again.Replayed {
 		t.Fatalf("replayed capture: %+v %v", again, err)
@@ -388,9 +389,9 @@ func TestCaptureLimits(t *testing.T) {
 	}
 }
 
-// Capture and void race on the same charges: each charge ends in exactly one
-// terminal state, every hold is empty, and the wallet paid exactly for the
-// captured ones.
+// Capture and void run at the same time on the same charges. Each charge must
+// end in exactly one final state, every hold must be empty, and the wallet
+// must have paid exactly for the captured ones.
 func TestCaptureVoidRace(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -415,9 +416,9 @@ func TestCaptureVoidRace(t *testing.T) {
 				// Even charges: captures and voids start together. Capture
 				// reads accounts before it locks the charge, so the void
 				// usually wins there. Odd charges: voids start late (captures
-				// take 30-50 ms here, queueing on an 8-connection pool), so
-				// the three captures race each other and the voids must be
-				// refused. Between them both end states are exercised.
+				// take 30-50 ms here, waiting in line for an 8-connection
+				// pool), so the three captures race each other and the voids
+				// must be refused. Together they test both end states.
 				if i%2 == 1 {
 					time.Sleep(150*time.Millisecond + time.Duration(j)*10*time.Millisecond)
 				}
@@ -623,8 +624,8 @@ func TestRevenueShards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Other test processes may capture concurrently, so only check that our
-	// own captures and refund are reflected (>=), not an exact total.
+	// Other test processes may capture at the same time, so only check that our
+	// own captures and refund are included (>=), not an exact total.
 	if after-before < commission-100 {
 		t.Fatalf("platform revenue grew by %d, our captures alone added %d", after-before, commission-100)
 	}

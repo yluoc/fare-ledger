@@ -64,7 +64,7 @@ func run(log *slog.Logger) error {
 	if err := db.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	// outbox-relay republish -since 15m: repair after Kafka lost records.
+	// outbox-relay republish -since 15m: send records again after Kafka lost some.
 	if len(os.Args) > 1 && os.Args[1] == "republish" {
 		fs := flag.NewFlagSet("republish", flag.ExitOnError)
 		since := fs.Duration("since", 0, "re-send rows published within this window (required)")

@@ -1,18 +1,23 @@
-// Package outbox publishes rows from the transactional outbox to Kafka.
+// Package outbox publishes rows from the transactional outbox to Kafka. The
+// outbox is a table written in the same DB transaction as the ledger entries,
+// so an event is saved if and only if the entries are saved.
 //
 // Delivery is at-least-once: a row is marked published only after Kafka has
-// acknowledged it, so a crash between the ack and the mark re-sends it.
-// Consumers deduplicate by entry_id (see package projector).
+// acknowledged it (sent an ack). If we crash between the ack and the mark,
+// the row is sent again. Consumers remove duplicates by entry_id (see
+// package projector).
 //
 // Ordering: rows are split into NumShards shards by partition key (migration
-// 0002). A worker publishes a shard only inside a transaction holding that
-// shard's advisory lock, oldest row first, and commits the mark before the
-// lock is released. So at most one worker publishes a given account's events
-// at any moment, always in outbox order, and Kafka's per-partition order
-// (records keyed by account ID) carries that order to consumers.
+// 0002). A worker publishes a shard only inside a transaction that holds that
+// shard's advisory lock. It sends the oldest row first, and it commits the
+// mark before the lock is released. So at any moment, at most one worker
+// publishes a given account's events, always in outbox order. Kafka keeps
+// order within one partition (records are keyed by account ID), so consumers
+// get the events in that same order.
 //
-// Row-level FOR UPDATE SKIP LOCKED is not used on purpose: two workers could
-// then each take part of one account's backlog and publish it out of order.
+// We do not use row-level FOR UPDATE SKIP LOCKED, on purpose: with it, two
+// workers could each take part of one account's backlog and publish it out
+// of order.
 package outbox
 
 import (
@@ -35,20 +40,21 @@ import (
 // NumShards must match the modulus in migration 0002_outbox_shards.sql.
 const NumShards = 16
 
-// advisoryLockClass namespaces the relay's advisory locks (the two-int form
+// advisoryLockClass keeps the relay's advisory locks apart from other
+// advisory locks (it uses the two-int form
 // pg_try_advisory_xact_lock(class, shard)).
 const advisoryLockClass int32 = 0x0b0c
 
 type Config struct {
-	// TopicPrefix is prepended to the outbox topic to get the Kafka topic
-	// (tests use it to isolate runs). Usually empty.
+	// TopicPrefix is added in front of the outbox topic to get the Kafka
+	// topic (tests use it to keep runs apart). Usually empty.
 	TopicPrefix  string
 	BatchSize    int           // rows per shard per transaction; default 500
-	PollInterval time.Duration // sleep when a full pass found nothing; default 100ms
+	PollInterval time.Duration // sleep time when a full pass found nothing; default 100ms
 
 	// AfterProduce, if set, runs after Kafka acknowledged a batch and before
-	// the rows are marked published. Returning an error aborts the mark, which
-	// is how tests simulate a crash in that window.
+	// the rows are marked published. If it returns an error, the rows are not
+	// marked. Tests use this to fake a crash at that moment.
 	AfterProduce func() error
 }
 
@@ -83,7 +89,7 @@ func EnsureTopic(ctx context.Context, adm *kadm.Client, topic string, partitions
 }
 
 // Run publishes until ctx is cancelled. Several Run loops (in one process or
-// many) can share the work; shards are claimed per batch.
+// in many) can share the work. A shard is claimed again for each batch.
 func (r *Relay) Run(ctx context.Context) error {
 	for {
 		n, err := r.DrainOnce(ctx)
@@ -103,13 +109,13 @@ func (r *Relay) Run(ctx context.Context) error {
 	}
 }
 
-// DrainOnce makes one pass over all shards, publishing up to one batch from
-// each shard it can lock. It returns the number of rows published; errors
-// from individual shards are joined, and the other shards still run.
+// DrainOnce goes over all shards once. From each shard it can lock, it
+// publishes up to one batch. It returns the number of rows published. Errors
+// from single shards are joined together, and the other shards still run.
 func (r *Relay) DrainOnce(ctx context.Context) (int, error) {
 	total := 0
 	var errs []error
-	start := rand.IntN(NumShards) // spread concurrent workers across shards
+	start := rand.IntN(NumShards) // so workers running together start on different shards
 	for i := range NumShards {
 		shard := (start + i) % NumShards
 		n, err := r.publishShard(ctx, shard)
@@ -160,8 +166,9 @@ func (r *Relay) publishShard(ctx context.Context, shard int) (int, error) {
 		}
 		value, err := r.encode(topic, payload)
 		if err != nil {
-			// Fail loudly and leave the shard blocked: skipping a ledger event
-			// would silently corrupt every consumer's view of that account.
+			// Fail with a clear error and leave the shard blocked. Skipping a
+			// ledger event would quietly make every consumer's view of that
+			// account wrong.
 			rows.Close()
 			return 0, fmt.Errorf("outbox row %d: %w", id, err)
 		}
@@ -183,7 +190,8 @@ func (r *Relay) publishShard(ctx context.Context, shard int) (int, error) {
 		return 0, nil
 	}
 
-	// The idempotent producer keeps per-partition order within this batch.
+	// The idempotent producer keeps the order inside each partition for this
+	// batch.
 	if err := r.kafka.ProduceSync(ctx, recs...).FirstErr(); err != nil {
 		return 0, fmt.Errorf("produce: %w", err)
 	}
@@ -214,7 +222,8 @@ func (r *Relay) encode(topic string, payload []byte) ([]byte, error) {
 	}
 }
 
-// Pending reports unpublished rows and the age of the oldest one (relay lag).
+// Pending returns the number of unpublished rows and the age of the oldest
+// one (relay lag).
 func Pending(ctx context.Context, pool *pgxpool.Pool) (count int64, oldest time.Duration, err error) {
 	var ageSeconds float64
 	err = pool.QueryRow(ctx, `

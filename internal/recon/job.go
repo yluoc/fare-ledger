@@ -12,24 +12,24 @@ import (
 
 type Job struct {
 	Pool *pgxpool.Pool
-	// Days an unmatched item may wait for its counterpart before it is a
-	// break. Settlement is usually next-day, so 2 leaves a day of slack.
+	// Days an unmatched item may wait for its other side before it becomes a
+	// break. Settlement usually comes the next day, so 2 gives one extra day.
 	Grace int
-	// Breaks open longer than this are listed as stale in the report and
-	// trigger an issue even when nothing new broke.
+	// Breaks open longer than this are listed as stale in the report. They
+	// also cause an issue to be filed, even when there is no new break.
 	StaleAfter int
 	Filer      Filer // nil: don't file
-	// AllowOpenDay lets tests reconcile today or later; in production a day
-	// is reconciled only once it is over.
+	// AllowOpenDay lets tests reconcile today or a later day. In production
+	// a day is reconciled only after it is over.
 	AllowOpenDay bool
 	Now          func() time.Time
 }
 
-// Run reconciles one business date: it loads that day's ledger movements and
-// settlement rows, re-matches everything still unmatched, writes the report
-// and files an issue if needed. Re-running a date is safe: loading is
-// idempotent, matching only moves items forward, and an issue is filed at
-// most once per date.
+// Run reconciles one business date. It loads that day's ledger movements and
+// settlement rows, tries again to match everything that is still unmatched,
+// writes the report, and files an issue if needed. Running a date again is
+// safe: loading is idempotent, matching only moves items forward (never
+// back), and at most one issue is filed for each date.
 func (j *Job) Run(ctx context.Context, date time.Time, feed []FeedRow) (*Report, error) {
 	date = date.UTC().Truncate(24 * time.Hour)
 	now := time.Now
@@ -46,14 +46,15 @@ func (j *Job) Run(ctx context.Context, date time.Time, feed []FeedRow) (*Report,
 		}
 	}
 
-	// READ COMMITTED on purpose: under REPEATABLE READ the snapshot would be
-	// taken by the lock statement below, before a concurrent run commits.
+	// READ COMMITTED on purpose. Under REPEATABLE READ, the snapshot would be
+	// taken by the lock statement below, before another run that is going on
+	// at the same time commits. Then we would not see that run's work.
 	tx, err := j.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	// One reconciliation at a time; a second one waits.
+	// Only one reconciliation runs at a time; a second one waits.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('recon'))`); err != nil {
 		return nil, err
 	}
@@ -65,9 +66,9 @@ func (j *Job) Run(ctx context.Context, date time.Time, feed []FeedRow) (*Report,
 	}
 	loadLedgerMs := time.Since(start).Milliseconds()
 
-	// Cutover: rows for movements before the first reconciled day (a late
-	// settlement in the first file) have no ledger side loaded, and would
-	// all turn into false missing_in_ledger breaks.
+	// Cutover: some rows are for movements from before the first reconciled
+	// day (a late settlement in the first file). Their ledger side was never
+	// loaded, so they would all become false missing_in_ledger breaks.
 	var first time.Time
 	if err := tx.QueryRow(ctx, `SELECT coalesce(min(business_date), $1) FROM recon_items`, date).Scan(&first); err != nil {
 		return nil, err
@@ -113,8 +114,8 @@ func (j *Job) Run(ctx context.Context, date time.Time, feed []FeedRow) (*Report,
 	return rep, err
 }
 
-// load inserts the day's items; items already loaded (a re-run) are left
-// alone.
+// load inserts the day's items. Items that are already loaded (a re-run)
+// are not changed.
 func load(ctx context.Context, tx pgx.Tx, date time.Time, moves []LedgerMovement, feed []FeedRow) error {
 	var side, source, key, cur []string
 	var amount []int64
@@ -144,8 +145,8 @@ func load(ctx context.Context, tx pgx.Tx, date time.Time, moves []LedgerMovement
 	return err
 }
 
-// unmatchedGroups loads every item sharing a match key with an unmatched
-// item, matched ones included (Match needs them to spot duplicates).
+// unmatchedGroups loads every item that has the same match key as some
+// unmatched item, matched items too (Match needs them to find duplicates).
 func unmatchedGroups(ctx context.Context, tx pgx.Tx, date time.Time) ([]Item, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id, side, source_id, match_key, amount, currency, business_date, status,
@@ -195,7 +196,7 @@ func (j *Job) file(ctx context.Context, rep *Report) (string, error) {
 	if j.Filer == nil || !rep.NeedsAttention() {
 		return "", nil
 	}
-	// Claim the date first, so two runs of one date can't both file.
+	// Claim the date first, so two runs of the same date can't both file.
 	tag, err := j.Pool.Exec(ctx, `UPDATE recon_runs SET issue_ref = 'filing'
 		WHERE business_date = $1 AND issue_ref IS NULL`, rep.Date)
 	if err != nil {
@@ -204,11 +205,11 @@ func (j *Job) file(ctx context.Context, rep *Report) (string, error) {
 	if tag.RowsAffected() == 0 {
 		var ref string
 		err := j.Pool.QueryRow(ctx, `SELECT issue_ref FROM recon_runs WHERE business_date = $1`, rep.Date).Scan(&ref)
-		return ref, err // filed (or being filed) by an earlier run of this date
+		return ref, err // filed (or being filed now) by an earlier run of this date
 	}
 	ref, err := j.Filer.File(ctx, rep.Issue())
 	if err != nil {
-		// Release the claim so the next run retries.
+		// Give up the claim, so the next run tries again.
 		_, _ = j.Pool.Exec(context.Background(), `UPDATE recon_runs SET issue_ref = NULL WHERE business_date = $1`, rep.Date)
 		return "", fmt.Errorf("file issue: %w", err)
 	}

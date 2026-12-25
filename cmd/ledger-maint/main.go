@@ -1,6 +1,7 @@
-// Command ledger-maint runs periodic ledger maintenance: it keeps balance
-// checkpoints of busy accounts current, so balance reads stay a short tail
-// sum however much history an account has.
+// Command ledger-maint runs regular ledger maintenance: it keeps balance
+// checkpoints of busy accounts up to date. So a balance read only needs to
+// sum the few entries after the last checkpoint, no matter how much history
+// an account has.
 package main
 
 import (

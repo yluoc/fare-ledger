@@ -1,5 +1,6 @@
-// Fare quotes over REST at a fixed rate. Each quote: rule lookup (in-process
-// cache, or Postgres with PRICING_CACHE=off), surge GET and quote SET in Redis.
+// Fare quotes over REST at a fixed rate. Each quote does: a rule lookup
+// (in-process cache, or Postgres with PRICING_CACHE=off), a surge GET and a
+// quote SET in Redis.
 import { check } from 'k6';
 import { FARED, post, publishRule, arrivalScenario, summaryTrendStats, summary } from './common.js';
 

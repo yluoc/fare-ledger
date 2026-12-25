@@ -19,7 +19,7 @@ export function mustOK(res, what) {
   return res.json();
 }
 
-// The design doc's example rule, for a region unique to this run.
+// The example rule from the design doc, for a region used only by this run.
 export function publishRule(region) {
   mustOK(post(`${FARED}/v1/pricing-rules`, { rule: {
     region, currency: 'USD', base_fare: 250, per_km: 120, per_minute: 30, minimum_fare: 700,
@@ -27,9 +27,10 @@ export function publishRule(region) {
   } }), 'publish rule');
 }
 
-// Constant arrival rate: requests start on schedule whether or not earlier
-// ones finished, so latency under load is measured honestly (no coordinated
-// omission, unlike a closed loop of VUs).
+// Constant arrival rate: requests start on time even if earlier ones have
+// not finished. So latency under load is measured correctly (no coordinated
+// omission, which a closed loop of VUs would have: there, a slow server
+// makes the test send fewer requests and hides the slowness).
 export function arrivalScenario(defaultRate) {
   const rate = Number(__ENV.RATE || defaultRate);
   return {

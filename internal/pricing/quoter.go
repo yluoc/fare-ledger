@@ -14,8 +14,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Quote is a priced trip, locked for QuoteTTL. Stored in Redis only: it is
-// short-lived, read once or twice, and losing it just means re-quoting.
+// Quote is a priced trip. Its price is fixed for QuoteTTL. It is stored in
+// Redis only: it lives a short time, is read once or twice, and if it is
+// lost the rider just asks for a new quote.
 type Quote struct {
 	ID              string    `json:"id"`
 	Region          string    `json:"region"`
@@ -51,9 +52,9 @@ type Quoter struct {
 	rdb      redis.UniversalClient
 	log      *slog.Logger
 	QuoteTTL time.Duration
-	// KeyPrefix namespaces all Redis keys (tests use it). Keys:
+	// KeyPrefix is put in front of all Redis keys (tests use it). Keys:
 	//   surge:<region>  surge in basis points, written by the demand pipeline
-	//                   with a TTL so it decays to 1.0x if the writer stops
+	//                   with a TTL, so it goes back to 1.0x if the writer stops
 	//   quote:<id>      JSON quote, TTL QuoteTTL
 	KeyPrefix string
 	Now       func() time.Time
@@ -72,8 +73,8 @@ func (q *Quoter) SetSurge(ctx context.Context, region string, bps int32, ttl tim
 }
 
 // surge reads the region's multiplier. It fails open to 1.0x: if Redis is
-// down we keep quoting at base prices (losing surge revenue) rather than
-// stop taking rides. The failure is logged for alerting.
+// down we keep quoting at base prices (and lose surge revenue) instead of
+// stopping rides. The failure is logged so alerts can fire.
 func (q *Quoter) surge(ctx context.Context, region string) int32 {
 	v, err := q.rdb.Get(ctx, q.surgeKey(region)).Result()
 	if errors.Is(err, redis.Nil) {

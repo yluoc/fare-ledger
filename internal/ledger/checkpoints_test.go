@@ -20,8 +20,9 @@ func rawSum(t *testing.T, id string) int64 {
 	return s
 }
 
-// Checkpoint safety needs entry IDs allocated in time order (see
-// RefreshCheckpoint). A cached identity sequence would silently break that.
+// Checkpoints are only safe if entry IDs are given out in time order (see
+// RefreshCheckpoint). A cached identity sequence would break that without
+// any error.
 func TestEntriesSequenceIsUncached(t *testing.T) {
 	_, p := testLedger(t)
 	var cache int64
@@ -74,7 +75,7 @@ func TestCheckpointedBalanceMatchesSum(t *testing.T) {
 	if err := l.RefreshCheckpoint(ctx, hot); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.RefreshCheckpoint(ctx, hot); err != nil { // no new entries: no-op
+	if err := l.RefreshCheckpoint(ctx, hot); err != nil { // no new entries: does nothing
 		t.Fatal(err)
 	}
 	check("second checkpoint")
@@ -86,8 +87,8 @@ func TestCheckpointedBalanceMatchesSum(t *testing.T) {
 	check("after hot refresh")
 }
 
-// A checkpoint taken while a transfer to the account is in flight must not
-// lose that transfer once it commits.
+// A checkpoint taken while a transfer to the account is still running (not
+// committed yet) must not lose that transfer after it commits.
 func TestCheckpointDuringInFlightTransfer(t *testing.T) {
 	l, p := testLedger(t)
 	ctx := context.Background()
@@ -129,9 +130,9 @@ func TestCheckpointDuringInFlightTransfer(t *testing.T) {
 	}
 }
 
-// Entries and their transaction share created_at (both default to now(),
-// which is fixed for a DB transaction). Reconciliation queries rely on it to
-// range-filter both tables.
+// Entries and their transaction have the same created_at (both default to
+// now(), which does not change inside one DB transaction). Reconciliation
+// queries depend on this to filter both tables by a time range.
 func TestEntriesShareTransactionTimestamp(t *testing.T) {
 	l, p := testLedger(t)
 	ctx := context.Background()

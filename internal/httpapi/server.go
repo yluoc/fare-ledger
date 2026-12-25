@@ -1,5 +1,5 @@
-// Package httpapi exposes the ledger over JSON/HTTP. A gRPC API with a REST
-// gateway replaces this in milestone M3; the error mapping carries over.
+// Package httpapi serves the ledger over JSON/HTTP. In milestone M3 a gRPC
+// API with a REST gateway replaces this; the error mapping is reused there.
 package httpapi
 
 import (
@@ -102,7 +102,8 @@ func (s *Server) getBalance(w http.ResponseWriter, r *http.Request) {
 }
 
 // postTransfer takes the idempotency key from the Idempotency-Key header.
-// A replay answers 200 with Idempotent-Replayed: true; a new write answers 201.
+// A repeated request (replay) gets 200 with Idempotent-Replayed: true; a new
+// write gets 201.
 func (s *Server) postTransfer(w http.ResponseWriter, r *http.Request) {
 	var req ledger.TransferRequest
 	if !decode(w, r, &req) {

@@ -1,7 +1,7 @@
 package pricing
 
-// Integration tests: need DATABASE_URL and REDIS_ADDR, skipped otherwise.
-// Each test uses its own region and Redis key prefix.
+// Integration tests: they need DATABASE_URL and REDIS_ADDR, and are skipped
+// if those are not set. Each test uses its own region and Redis key prefix.
 
 import (
 	"context"
@@ -195,7 +195,8 @@ func TestSurgeFailsOpen(t *testing.T) {
 	}
 }
 
-// The uncached source (used only to measure the cache) must agree with it.
+// The source without a cache (used only to measure the cache) must give the
+// same answers.
 func TestDBSourceMatchesCache(t *testing.T) {
 	pool, _, region := setup(t)
 	ctx := context.Background()

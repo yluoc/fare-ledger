@@ -27,7 +27,7 @@ import (
 const (
 	region     = "chaos"
 	currency   = "USD"
-	walletFund = 100_000_00 // $100k each: no trip in a run can fail for lack of funds
+	walletFund = 100_000_00 // $100k each: no trip in a run can fail for not enough money
 )
 
 // Outcome is what the client concluded about one call.
@@ -35,8 +35,8 @@ type Outcome struct {
 	Result   string `json:"result"`           // ok | rejected | unknown | skipped
 	Reason   string `json:"reason,omitempty"` // ErrorInfo reason or gRPC code for rejected/unknown
 	Attempts int    `json:"attempts"`
-	// Longest stretch of consecutive failed attempts, i.e. the outage this
-	// call rode out.
+	// Longest run of failed attempts in a row, that is, the outage this call
+	// survived.
 	OutageMs int64 `json:"outage_ms,omitempty"`
 }
 
@@ -103,8 +103,8 @@ func workload(args []string) error {
 		budget: *budget,
 	}
 
-	// Setup goes straight to the ledger: accounts and top-ups are not what
-	// this test is about, and they must exist before the faults start.
+	// Setup calls the ledger directly: accounts and top-ups are not what this
+	// test is about, and they must exist before the faults start.
 	run := fmt.Sprintf("%x", rand.Uint32())
 	l := ledger.New(pool)
 	setup := Setup{Type: "setup", Run: run, Funding: walletFund}
@@ -270,8 +270,8 @@ func (c *client) trip(ctx context.Context, rng *rand.Rand, run string, w, n int,
 	return t
 }
 
-// do retries fn on transient errors, with the same request, until it gets
-// a definite answer or the budget runs out.
+// do retries fn on transient (temporary) errors, with the same request,
+// until it gets a clear answer or the time limit runs out.
 func (c *client) do(ctx context.Context, fn func(context.Context) error) Outcome {
 	start := time.Now()
 	var o Outcome
@@ -309,7 +309,7 @@ func (c *client) do(ctx context.Context, fn func(context.Context) error) Outcome
 }
 
 // transient says whether retrying the same request could give a different
-// answer. Business rejections (NotFound, FailedPrecondition, ...) are final.
+// answer. Business errors (NotFound, FailedPrecondition, ...) are final.
 func transient(c codes.Code) bool {
 	switch c {
 	case codes.Unavailable, codes.DeadlineExceeded, codes.Internal, codes.Unknown,

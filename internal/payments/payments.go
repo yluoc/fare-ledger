@@ -1,4 +1,6 @@
-// Package payments runs the charge lifecycle on top of the ledger:
+// Package payments runs the life of a charge on top of the ledger. A charge
+// moves through a state machine: authorized, then captured or voided.
+// Authorize puts the money on hold, capture takes it, void gives it back:
 //
 //	Authorize: wallet ──A──▶ hold                      (state authorized)
 //	Capture:   hold ──A──▶ wallet (A - paid)            (state captured)
@@ -9,16 +11,18 @@
 //	Refund:    platform_revenue ──amount──▶ wallet      (captured, any number, up to paid)
 //	Payout:    driver_payable ──amount──▶ processor_clearing
 //
-// Each transition is one Postgres transaction: lock the charge row, check the
-// transition is legal, post the ledger transfer (ledger.PostTx) and update the
-// charge. Either all of it commits or none of it does, so a charge's state
-// and the money can never disagree, and the row lock serialises racing
-// transitions on one charge (capture vs void, concurrent refunds).
+// Each step (transition) is one Postgres transaction: lock the charge row,
+// check that the step is allowed, post the ledger transfer (ledger.PostTx)
+// and update the charge. Either all of it is saved or none of it is, so a
+// charge's state and the money always agree. The row lock also makes steps
+// on the same charge run one at a time (capture vs void, many refunds at
+// once).
 //
-// Idempotency: Authorize and Refund take a client key; Capture and Void are
-// idempotent by state (repeating the same capture returns the captured
-// charge). Ledger keys are derived from charge IDs, so even a bug that
-// re-ran a transition could not post its money twice.
+// Idempotency (a repeated request does not do the work twice): Authorize and
+// Refund take an idempotency key from the client. Capture and Void use the
+// charge state instead: repeating the same capture just returns the captured
+// charge. Ledger keys are built from charge IDs, so even if a bug ran a step
+// again, it could not post the money twice.
 package payments
 
 import (
@@ -165,12 +169,13 @@ func (s *Service) Authorize(ctx context.Context, req AuthorizeRequest) (*Charge,
 	).Scan(&id)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		// Same key committed concurrently.
+		// Another request with the same key was saved at the same time.
 		_ = tx.Rollback(ctx)
 		return s.replayAuthorize(ctx, req.IdempotencyKey, hash)
 	case isUnique(err, "charges_quote_id_key"):
-		// Either another key took this quote, or a concurrent request with
-		// our own key won the race on the quote index instead of the key index.
+		// Either another key already used this quote, or another request
+		// with our own key got there first, and the quote index caught it
+		// before the key index did.
 		_ = tx.Rollback(ctx)
 		if c, rerr := s.replayAuthorize(ctx, req.IdempotencyKey, hash); c != nil || rerr != nil {
 			return c, rerr
@@ -239,9 +244,10 @@ func (s *Service) Capture(ctx context.Context, chargeID, driverAccountID string,
 	if finalFare < 0 {
 		return nil, invalid("final_fare must not be negative")
 	}
-	// Resolve accounts before taking a connection for the transaction: using
-	// the pool from inside it could exhaust the pool under load (every
-	// connection held by a transaction waiting for a second one).
+	// Look up the accounts before we take a connection for the transaction.
+	// If we used the pool from inside the transaction, under heavy load all
+	// connections could be taken by transactions that each wait for a
+	// second connection, and nothing could move.
 	pre, err := s.Get(ctx, chargeID)
 	if err != nil {
 		return nil, err
@@ -335,8 +341,8 @@ func (s *Service) Void(ctx context.Context, chargeID string) (*Charge, error) {
 }
 
 // transition locks the charge and runs fn. fn must only use tx, never the
-// pool (see Capture). fn returns replay=true when the
-// charge is already in the requested end state and nothing must be written.
+// pool (see Capture). fn returns replay=true when the charge is already in
+// the end state that was asked for, so nothing should be written.
 func (s *Service) transition(ctx context.Context, chargeID string, fn func(pgx.Tx, *Charge) (bool, error)) (*Charge, error) {
 	if !ledger.ValidAccountID(chargeID) {
 		return nil, ErrChargeNotFound
@@ -393,8 +399,8 @@ func (s *Service) Refund(ctx context.Context, chargeID, key string, amount int64
 	}
 	var out *Refund
 	_, err = s.transition(ctx, chargeID, func(tx pgx.Tx, c *Charge) (bool, error) {
-		// The charge lock serialises refunds of one charge, so this read sees
-		// any earlier refund with the same key.
+		// The charge lock makes refunds of one charge run one at a time, so
+		// this read sees any earlier refund with the same key.
 		var prev Refund
 		var prevCharge string
 		err := tx.QueryRow(ctx, `SELECT id::text, charge_id::text, amount FROM refunds
@@ -523,13 +529,14 @@ func (s *Service) holdAccount(ctx context.Context, wallet ledger.Account) (strin
 		wallet.ID, ledger.KindRiderHold, wallet.Currency, false)
 }
 
-// SystemAccountShards is how many sub-accounts each platform account is split
-// into. The ledger locks every account a transfer touches until commit, so
-// one platform_revenue account credited by every capture serialised all
-// captures: load tests saturated at ~170 trips/s with 18-20 sessions queued
-// on that one row (docs/benchmarks.md). Each charge uses one shard, chosen
-// by hashing its ID, so captures contend 1/16th as often, and a charge's
-// refunds hit the same shard as its capture.
+// SystemAccountShards is how many sub-accounts (shards) each platform account
+// is split into. The ledger locks every account a transfer touches until
+// commit. With only one platform_revenue account, every capture wrote to it,
+// so all captures had to run one at a time: load tests topped out at ~170
+// trips/s, with 18-20 sessions waiting on that one row (docs/benchmarks.md).
+// Each charge uses one shard, picked by hashing its ID. So captures wait on
+// each other only 1/16th as often, and a charge's refunds use the same shard
+// as its capture.
 const SystemAccountShards = 16
 
 // ShardFor picks the shard for a key (a charge ID, or a payout key).
@@ -587,9 +594,10 @@ func (s *Service) PlatformBalance(ctx context.Context, kind, currency string) (i
 	return total, nil
 }
 
-// getOrCreate looks up an account by key; if missing, creates an account and
-// links it under key in one transaction. A concurrent creator that wins the
-// link makes ours roll back (with the account we created), and we read theirs.
+// getOrCreate looks up an account by key. If it is missing, it creates an
+// account and links it under key in one transaction. If another caller links
+// one first, our transaction rolls back (with the account we created), and
+// we read theirs instead.
 func getOrCreate(ctx context.Context, pool *pgxpool.Pool, selectSQL, linkSQL, key, kind, currency string, allowNegative bool) (string, error) {
 	for range 2 {
 		var id string

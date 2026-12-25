@@ -9,17 +9,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Snapshot is an immutable copy of all rules and promos. Readers never lock:
-// the cache swaps in a whole new snapshot on reload.
+// Snapshot is a read-only copy of all rules and promos. Readers never lock:
+// on reload, the cache swaps in a whole new snapshot.
 type Snapshot struct {
 	rules    map[string][]Rule // per region, ordered by (effective_from, version)
 	promos   map[string]Promo
 	LoadedAt time.Time
 }
 
-// Rule returns the region's rule in force at t: the last version whose
+// Rule returns the region's rule that is active at t: the last version whose
 // effective_from is not after t. Versions published for a future time are
-// already in the snapshot and switch on by themselves when that time comes.
+// already in the snapshot and start being used by themselves at that time.
 func (s *Snapshot) Rule(region string, t time.Time) (Rule, bool) {
 	rs := s.rules[region]
 	for i := len(rs) - 1; i >= 0; i-- {
@@ -37,10 +37,11 @@ func (s *Snapshot) Promo(code string) (Promo, bool) {
 
 // Cache keeps rules and promos in memory so quoting never touches Postgres.
 //
-// Freshness: a trigger on pricing_rules/promos sends NOTIFY pricing_changed,
-// and Run reloads on every notification (typically within milliseconds of
-// the commit). Notifications sent while the listener is disconnected are
-// lost, so Run also reloads after every reconnect and every RefreshInterval.
+// Keeping it up to date: uses Postgres LISTEN/NOTIFY. A trigger on
+// pricing_rules/promos sends NOTIFY pricing_changed, and Run reloads on every
+// notification (usually a few milliseconds after the commit). Notifications
+// sent while the listener is disconnected are lost, so Run also reloads after
+// every reconnect and every RefreshInterval.
 type Cache struct {
 	pool            *pgxpool.Pool
 	log             *slog.Logger
@@ -122,7 +123,7 @@ func (c *Cache) listen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The connection is in LISTEN state, so it must not go back to the pool.
+	// The connection is in LISTEN mode, so it must not go back to the pool.
 	defer func() {
 		_ = conn.Conn().Close(context.Background())
 		conn.Release()
@@ -130,7 +131,7 @@ func (c *Cache) listen(ctx context.Context) error {
 	if _, err := conn.Exec(ctx, "LISTEN pricing_changed"); err != nil {
 		return err
 	}
-	// Anything committed while we were not listening is picked up here.
+	// Anything saved while we were not listening is loaded here.
 	if err := c.Reload(ctx); err != nil {
 		return err
 	}

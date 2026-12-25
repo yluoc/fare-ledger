@@ -1,6 +1,7 @@
-// Package events encodes ledger events as Protobuf in the Confluent wire
-// format (magic byte, schema ID, message index, payload), with the schema
-// registered in the schema registry under the topic's "-value" subject.
+// Package events turns ledger events into bytes (and back) using Protobuf in
+// the Confluent wire format (magic byte, schema ID, message index, payload).
+// The schema is registered in the schema registry under the topic's "-value"
+// subject.
 package events
 
 import (
@@ -29,9 +30,10 @@ type Codec struct {
 	SchemaID int
 }
 
-// Register makes sure the current schema is registered under subject (a no-op
-// returning the existing ID if it already is; an error if the registry
-// rejects it as incompatible) and returns a codec for it.
+// Register makes sure the current schema is registered under subject, and
+// returns a codec for it. If the schema is already registered, it does
+// nothing and returns the existing ID. If the registry rejects it as
+// incompatible, it returns an error.
 func Register(ctx context.Context, cl *sr.Client, subject string) (*Codec, error) {
 	ss, err := cl.CreateSchema(ctx, subject, sr.Schema{
 		Schema: protofiles.LedgerEventsV1,

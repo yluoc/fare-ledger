@@ -27,8 +27,9 @@ func PublishRule(ctx context.Context, pool *pgxpool.Pool, r Rule) (Rule, error) 
 	if !r.EffectiveFrom.IsZero() {
 		effective = &r.EffectiveFrom
 	}
-	// Two concurrent publishes can pick the same next version; the loser hits
-	// the primary key and retries with the version after.
+	// Two publishes at the same time can pick the same next version. The one
+	// that comes second fails on the primary key and retries with the next
+	// version.
 	for attempt := 0; ; attempt++ {
 		var out Rule
 		err := pool.QueryRow(ctx, `

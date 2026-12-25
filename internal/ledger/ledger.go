@@ -1,15 +1,19 @@
-// Package ledger is a double-entry ledger on Postgres.
+// Package ledger is a double-entry ledger on Postgres. Double-entry means
+// every transfer moves money between at least two accounts, and its entries
+// add up to zero.
 //
-// Invariants:
-//   - every transaction's entries sum to zero (checked here and by a deferred
-//     constraint trigger at commit);
-//   - entries and transactions are append-only; balances are derived from
-//     entries and never stored or updated in place;
-//   - a write with a given idempotency key takes effect at most once, and a
+// Invariants (rules that must always be true):
+//   - every transaction's entries sum to zero (checked here, and again at
+//     commit by a deferred constraint trigger);
+//   - entries and transactions are append-only (never updated or deleted).
+//     Balances are computed from entries; they are never stored as one
+//     number that gets updated in place;
+//   - a write with a given idempotency key takes effect at most once. A
 //     retry with the same body gets the original result back;
-//   - accounts without allow_negative never go below zero, even under
-//     concurrent spends (rows are locked in a fixed order before the check);
-//   - every entry produces an outbox row in the same DB transaction.
+//   - accounts without allow_negative never go below zero, even when many
+//     spends happen at the same time (rows are locked in a fixed order
+//     before the check);
+//   - every entry creates an outbox row in the same DB transaction.
 package ledger
 
 import (
@@ -23,8 +27,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// EntryPostedTopic is the outbox topic; the partition key is the account ID,
-// so all events for one account stay ordered on one Kafka partition.
+// EntryPostedTopic is the outbox topic. The partition key is the account ID,
+// so all events for one account go to one Kafka partition and stay in order.
 const EntryPostedTopic = "ledger.entry_posted"
 
 type Ledger struct {
@@ -81,14 +85,15 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// dbtx is satisfied by *pgxpool.Pool and pgx.Tx.
+// dbtx is implemented by both *pgxpool.Pool and pgx.Tx.
 type dbtx interface {
 	querier
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// balance is the account's checkpoint (if any) plus the entries after it.
-// One statement, so the checkpoint and the tail come from one snapshot.
+// balance is the account's checkpoint (if there is one) plus the entries
+// after it. It is one statement, so the checkpoint and the tail are read from
+// the same snapshot.
 func balance(ctx context.Context, q querier, accountID string) (int64, error) {
 	var b int64
 	err := q.QueryRow(ctx, `
@@ -103,7 +108,7 @@ func balance(ctx context.Context, q querier, accountID string) (int64, error) {
 	return b, err
 }
 
-// Post records a balanced transfer exactly once per idempotency key.
+// Post saves a balanced transfer only once for each idempotency key.
 func (l *Ledger) Post(ctx context.Context, req TransferRequest) (*Transaction, error) {
 	tx, err := l.pool.Begin(ctx)
 	if err != nil {
@@ -128,10 +133,10 @@ func (l *Ledger) Post(ctx context.Context, req TransferRequest) (*Transaction, e
 	return out, nil
 }
 
-// PostTx is Post inside the caller's transaction, so a transfer can commit
-// atomically with the caller's own writes (e.g. a charge changing state).
-// The caller must commit; nothing is visible or final until it does. If it
-// returns an error the caller must roll back.
+// PostTx is Post, but it runs inside the caller's transaction. So a transfer
+// and the caller's own writes (e.g. a charge changing state) commit together,
+// all or nothing. The caller must commit; until then nothing is visible or
+// final. If PostTx returns an error, the caller must roll back.
 func (l *Ledger) PostTx(ctx context.Context, tx pgx.Tx, req TransferRequest) (*Transaction, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -140,9 +145,10 @@ func (l *Ledger) PostTx(ctx context.Context, tx pgx.Tx, req TransferRequest) (*T
 	legs := req.sortedLegs()
 	var err error
 
-	// 1. Claim the idempotency key. A concurrent request with the same key
-	//    blocks here on the unique index until this transaction ends: if we
-	//    commit it sees the row and replays; if we roll back it takes over.
+	// 1. Claim the idempotency key. Another request with the same key, running
+	//    at the same time, waits here on the unique index until this
+	//    transaction ends. If we commit, it sees our row and replays. If we
+	//    roll back, it continues and does the work itself.
 	out := &Transaction{
 		IdempotencyKey: req.IdempotencyKey,
 		Kind:           req.Kind,
@@ -157,22 +163,23 @@ func (l *Ledger) PostTx(ctx context.Context, tx pgx.Tx, req TransferRequest) (*T
 		req.IdempotencyKey, hash, req.Kind, req.Currency,
 	).Scan(&out.ID, &out.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// The key exists. The INSERT waited for any in-flight owner of the key
-		// to finish, so under READ COMMITTED the next statement sees its row.
+		// The key already exists. The INSERT waited until any running
+		// transaction that owns the key finished. So under READ COMMITTED, the
+		// next statement can see its row.
 		return replay(ctx, tx, req.IdempotencyKey, hash)
 	}
 	if err != nil {
 		return nil, err
 	}
 
-	// 2. Lock every account row, in account-ID order so two transfers over
-	//    the same accounts can never deadlock. The lock serialises the
-	//    balance check below against concurrent spends from the same account,
-	//    and makes each account's entry IDs increase in commit order (which
-	//    balance checkpoints rely on). FOR NO KEY UPDATE, not FOR UPDATE: it
-	//    still excludes other writers, but does not block foreign-key checks
-	//    (KEY SHARE) from rows referencing the account, such as a new charge
-	//    or a balance checkpoint.
+	// 2. Lock every account row, in account-ID order, so two transfers on
+	//    the same accounts can never deadlock. Because of the lock, the
+	//    balance check below and other spends from the same account run one
+	//    at a time. The lock also makes each account's entry IDs go up in
+	//    commit order (balance checkpoints depend on this). We use FOR NO KEY
+	//    UPDATE, not FOR UPDATE: it still blocks other writers, but it does
+	//    not block foreign-key checks (KEY SHARE) from rows that point to the
+	//    account, such as a new charge or a balance checkpoint.
 	ids := make([]string, len(legs))
 	for i, leg := range legs {
 		ids[i] = leg.AccountID
@@ -205,7 +212,7 @@ func (l *Ledger) PostTx(ctx context.Context, tx pgx.Tx, req TransferRequest) (*T
 		return nil, err
 	}
 
-	// 3. Check accounts exist, currencies match and no protected account goes negative.
+	// 3. Check that accounts exist, currencies match, and no protected account goes negative.
 	for _, leg := range legs {
 		a, ok := accts[normaliseUUID(leg.AccountID)]
 		if !ok {
@@ -259,8 +266,8 @@ func (l *Ledger) PostTx(ctx context.Context, tx pgx.Tx, req TransferRequest) (*T
 	return out, nil
 }
 
-// replay returns the transaction already recorded under key, provided the
-// request body matches the one that created it.
+// replay returns the transaction already saved under key, but only if the
+// request body is the same as the one that created it.
 func replay(ctx context.Context, q dbtx, key string, hash []byte) (*Transaction, error) {
 	out := &Transaction{IdempotencyKey: key, Replayed: true}
 	var storedHash []byte

@@ -1,7 +1,7 @@
 package grpcapi_test
 
-// End to end through the real servers: REST via grpc-gateway, and gRPC.
-// Needs DATABASE_URL and REDIS_ADDR, skipped otherwise.
+// End-to-end tests through the real servers: REST via grpc-gateway, and gRPC.
+// They need DATABASE_URL and REDIS_ADDR, and are skipped if those are not set.
 
 import (
 	"bytes"
@@ -53,8 +53,9 @@ func start(t *testing.T) *stack {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Cleanups run LIFO: cancel must run first so cache.Run releases its
-	// LISTEN connection, otherwise pool.Close waits for it forever.
+	// Cleanups run in reverse order (last added runs first). cancel must run
+	// first so cache.Run gives back its LISTEN connection; if not, pool.Close
+	// waits for it forever.
 	t.Cleanup(func() { cancel(); pool.Close() })
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)

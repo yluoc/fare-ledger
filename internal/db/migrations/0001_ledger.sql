@@ -1,7 +1,9 @@
--- Double-entry ledger core.
+-- Core tables of the double-entry ledger. Double-entry means every
+-- transaction moves money between at least two accounts, and its entries
+-- always add up to zero.
 -- Amounts are signed integers in minor units (cents). A positive amount
--- increases an account's balance, a negative one decreases it, and the
--- entries of every transaction sum to zero per currency.
+-- makes an account's balance go up, a negative one makes it go down. In
+-- every transaction, the entries add up to zero for each currency.
 
 CREATE TABLE accounts (
     id             uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -11,7 +13,7 @@ CREATE TABLE accounts (
     currency       char(3)     NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
     allow_negative boolean     NOT NULL DEFAULT false,
     created_at     timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (id, currency) -- target for the entries FK below
+    UNIQUE (id, currency) -- the entries FK below points at this
 );
 
 CREATE TABLE transactions (
@@ -34,13 +36,14 @@ CREATE TABLE entries (
     FOREIGN KEY (account_id, currency) REFERENCES accounts (id, currency)
 );
 
--- Deliberately the plain index. The covering/partitioned versions are the
--- "after" side of the query-tuning write-up (docs/design.md, milestone M4).
+-- A plain index, on purpose. The covering and partitioned versions are the
+-- "after" part of the query-tuning write-up (docs/design.md, milestone M4).
 CREATE INDEX entries_account_id_idx     ON entries (account_id);
 CREATE INDEX entries_transaction_id_idx ON entries (transaction_id);
 
--- Every transaction must balance. Checked at COMMIT, so all legs can be
--- inserted first; this backstops bugs in application code.
+-- Every transaction must balance (its entries must add up to zero). The
+-- check runs at COMMIT, so all legs can be inserted first. It is a safety
+-- net that catches bugs in the application code.
 CREATE FUNCTION check_transaction_balanced() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -60,12 +63,15 @@ BEGIN
     RETURN NULL;
 END $$;
 
-CREATE CONSTRAINT TRIGGER entries_balanced
+CREATE CONSTRAINT TRIGGER entries_balanced -- a special trigger whose timing can be postponed (推迟).
     AFTER INSERT ON entries
+    -- DEFERRABLE: the check is allowed to be postponed until commit
+    -- INITIALLY DEFERRED: it is postponed by default, with no need to ask for it each time
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION check_transaction_balanced();
 
--- Ledger history is append-only: corrections are new reversing transactions.
+-- Ledger history is append-only: rows are never updated or deleted. To fix
+-- a mistake, post a new transaction that reverses it.
 CREATE FUNCTION forbid_mutation() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -81,8 +87,9 @@ CREATE TRIGGER transactions_append_only
     BEFORE UPDATE OR DELETE ON transactions
     FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
 
--- Transactional outbox: written in the same DB transaction as the entries,
--- relayed to Kafka by a separate process (milestone M2).
+-- Transactional outbox: rows are written in the same DB transaction as the
+-- entries. A separate process (the relay) then sends them to Kafka
+-- (milestone M2).
 CREATE TABLE outbox (
     id            bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     topic         text        NOT NULL,

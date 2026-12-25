@@ -12,10 +12,11 @@ import (
 	farev1 "fareledger/gen/fare/v1"
 )
 
-// Gateway returns the REST handler, which proxies to the gRPC server at
-// grpcAddr. Going through the real gRPC server (not calling the service
-// directly) keeps interceptors and error mapping identical for both APIs.
-// JSON uses the proto field names (snake_case).
+// Gateway returns the REST handler. It forwards each request to the gRPC
+// server at grpcAddr. It goes through the real gRPC server (instead of
+// calling the service directly), so both APIs use exactly the same
+// interceptors and error mapping. JSON uses the proto field names
+// (snake_case).
 func Gateway(ctx context.Context, grpcAddr string) (http.Handler, error) {
 	mux := runtime.NewServeMux(
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, &runtime.JSONPb{

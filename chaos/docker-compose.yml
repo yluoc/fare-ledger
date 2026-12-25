@@ -1,7 +1,7 @@
 # The M5 chaos stack: a separate compose project (fareledger-chaos) with its
 # own Postgres primary + streaming standby, Redpanda, Redis and the services,
-# so faults never touch the dev stack. Nothing is published to the host.
-# Driven by chaos/run.sh; see docs/chaos.md.
+# so faults never affect the dev stack. No ports are published to the host.
+# chaos/run.sh controls it; see docs/chaos.md.
 
 x-pg: &pg
   image: postgres:16.16
@@ -21,13 +21,13 @@ x-app: &app
   working_dir: /src
   volumes:
     - ..:/src
-  # Services come back on their own after a crash or a kill, like a pod
-  # under a Deployment would.
+  # Services restart by themselves after a crash or a kill, like a pod
+  # under a Kubernetes Deployment.
   restart: always
   environment: &appenv
-    # Both hosts; libpq-style target_session_attrs makes pgx skip the one
-    # that is down or read-only, so after a promotion the services find the
-    # new primary on their next connection.
+    # Both hosts are listed. target_session_attrs (as in libpq) makes pgx skip
+    # the one that is down or read-only, so after the standby is promoted, the
+    # services find the new primary on their next connection.
     DATABASE_URL: postgres://ledger:ledger@pg-primary:5432,pg-standby:5432/ledger?sslmode=disable&target_session_attrs=read-write&connect_timeout=2
     KAFKA_BROKERS: redpanda:9092
     SCHEMA_REGISTRY_URL: http://redpanda:8081
@@ -41,10 +41,10 @@ services:
       - postgres
       - -c
       - jit=off
-    # Replication starts asynchronous (the Postgres default). run.sh switches
-    # it to synchronous with ALTER SYSTEM once the standby is streaming; set
-    # here, it would also apply to the image's init server, whose CREATE
-    # DATABASE would then wait forever for a standby that doesn't exist yet.
+    # Replication starts as asynchronous (the Postgres default). run.sh changes
+    # it to synchronous with ALTER SYSTEM once the standby is streaming. If we
+    # set it here, it would also apply to the image's init server, and its
+    # CREATE DATABASE would wait forever for a standby that doesn't exist yet.
     volumes:
       - ./primary-init.sh:/docker-entrypoint-initdb.d/10-replication.sh:ro
 
@@ -60,10 +60,10 @@ services:
 
   redpanda:
     image: redpandadata/redpanda:v26.3.1
-    # Not --mode=dev-container: that mode answers acks=all before fsync
-    # (--unsafe-bypass-fsync and write_caching_default), so a kill -9 of this
-    # single node loses acknowledged records. The kafka-unsafe scenario turns
-    # both back on to show what that costs (docs/chaos.md).
+    # Not --mode=dev-container: that mode replies to acks=all before it calls
+    # fsync (--unsafe-bypass-fsync and write_caching_default). So a kill -9 of
+    # this single node loses records it already said were saved. The
+    # kafka-unsafe scenario turns both back on to show the cost (docs/chaos.md).
     command:
       - redpanda
       - start

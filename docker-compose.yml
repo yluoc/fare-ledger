@@ -2,8 +2,8 @@
 services:
   postgres:
     image: postgres:16.16
-    # Sized for a 16 GB / SSD dev machine so benchmarks mean something
-    # (defaults are 128MB shared_buffers, 4MB work_mem).
+    # Tuned for a 16 GB / SSD dev machine so benchmark numbers are realistic
+    # (the defaults are 128MB shared_buffers, 4MB work_mem).
     command:
       - postgres
       - -c
@@ -24,9 +24,9 @@ services:
       - max_parallel_maintenance_workers=4
       - -c
       - track_io_timing=on
-      # JIT compiles queries whose estimated cost is high. For short OLTP
-      # queries with uncertain estimates (the balance-checkpoint tail) it
-      # turned a 0.1 ms query into 4 ms of compilation. See docs/benchmarks.md.
+      # JIT compiles queries that Postgres guesses are expensive. For short OLTP
+      # queries where the guess is unreliable (the balance-checkpoint tail) it
+      # turned a 0.1 ms query into 4 ms of compiling. See docs/benchmarks.md.
       - -c
       - jit=off
     shm_size: 2gb
@@ -35,7 +35,7 @@ services:
       POSTGRES_PASSWORD: ledger
       POSTGRES_DB: ledger
     ports:
-      - "55432:5432" # off the default port, to avoid clashing with other local Postgres
+      - "55432:5432" # not the default port, so it does not conflict with other local Postgres
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ledger -d ledger"]
       interval: 2s
@@ -44,8 +44,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
-  # Kafka API + schema registry in one process. Ports are off the defaults
-  # (9092/19092, 8081/18081) to avoid clashing with other local stacks.
+  # Kafka API + schema registry in one process. Ports are not the defaults
+  # (9092/19092, 8081/18081), so they don't conflict with other local stacks.
   redpanda:
     image: redpandadata/redpanda:v26.3.1
     command:

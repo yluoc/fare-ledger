@@ -1,17 +1,18 @@
-// Command chaos drives the M5 fault-injection runs (see chaos/run.sh and
-// docs/chaos.md). It has two halves:
+// Command chaos runs the M5 fault-injection tests (see chaos/run.sh and
+// docs/chaos.md). It has two parts:
 //
 //	chaos workload -out client.jsonl -duration 90s   # trips over gRPC, retrying through faults
 //	chaos verify   -client client.jsonl -out report.json
 //
-// The workload behaves like a careful client: every call that fails with a
-// transient error is retried with the same idempotency key (or, for capture
-// and void, the same charge) until it gets a definite answer or a 90 s budget
-// runs out. It writes what it believes happened, one JSON line per trip.
+// The workload acts like a careful client: every call that fails with a
+// temporary (transient) error is retried with the same idempotency key (or,
+// for capture and void, the same charge) until it gets a clear answer or a
+// 90 s time limit runs out. It writes what it thinks happened, one JSON line
+// per trip.
 //
-// The verifier compares that belief with Postgres, the projector's read model
-// and the Kafka topic once the faults have stopped, and exits non-zero if any
-// money invariant is broken.
+// After the faults stop, the verifier compares what the client thinks with
+// Postgres, the projector's read model and the Kafka topic. It exits non-zero
+// if any money invariant (a rule that must always be true) is broken.
 //
 // Env: DATABASE_URL, FARE_ADDR, KAFKA_BROKERS, SCHEMA_REGISTRY_URL.
 package main

@@ -1,8 +1,8 @@
 package ledger_test
 
-// Integration tests against a real Postgres. Set DATABASE_URL (see Makefile);
-// they are skipped otherwise. Each test creates its own accounts, so tests
-// never need to truncate the append-only tables.
+// Integration tests that run against a real Postgres. Set DATABASE_URL (see
+// Makefile), or they are skipped. Each test creates its own accounts, so
+// tests never need to empty (truncate) the append-only tables.
 
 import (
 	"context"
@@ -47,7 +47,7 @@ func testLedger(t testing.TB) (*ledger.Ledger, *pgxpool.Pool) {
 
 var keySeq atomic.Int64
 
-// key returns an idempotency key unique across test runs.
+// key returns an idempotency key that is unique across all test runs.
 func key(t testing.TB) string {
 	return fmt.Sprintf("%s/%d/%d", t.Name(), os.Getpid(), keySeq.Add(1))
 }
@@ -70,7 +70,7 @@ func mustBalance(t testing.TB, l *ledger.Ledger, id string) int64 {
 	return b
 }
 
-// fund moves amount from a fresh processor clearing account into wallet.
+// fund moves amount from a new processor clearing account into wallet.
 func fund(t testing.TB, l *ledger.Ledger, wallet string, amount int64) {
 	t.Helper()
 	clearing := mustAccount(t, l, ledger.KindProcessorClearing, true)
@@ -183,8 +183,8 @@ func TestRejections(t *testing.T) {
 	}
 }
 
-// Many clients deliver the same request at once (a retry storm after a
-// timeout). Exactly one transaction must exist and all callers see its ID.
+// Many clients send the same request at the same time (a retry storm after a
+// timeout). Exactly one transaction must exist, and all callers see its ID.
 func TestConcurrentDuplicateDeliveries(t *testing.T) {
 	l, _ := testLedger(t)
 	ctx := context.Background()
@@ -226,7 +226,8 @@ func TestConcurrentDuplicateDeliveries(t *testing.T) {
 	}
 }
 
-// Concurrent distinct spends from one wallet must never overdraw it.
+// Many different spends from one wallet at the same time must never take it
+// below zero.
 func TestConcurrentSpendsNeverOverdraw(t *testing.T) {
 	l, _ := testLedger(t)
 	ctx := context.Background()
@@ -262,8 +263,8 @@ func TestConcurrentSpendsNeverOverdraw(t *testing.T) {
 	}
 }
 
-// The database itself refuses unbalanced or edited history, even when the
-// application layer is bypassed.
+// The database itself refuses history that is unbalanced or edited, even
+// when the application code is skipped.
 func TestDatabaseGuards(t *testing.T) {
 	l, p := testLedger(t)
 	ctx := context.Background()
@@ -329,9 +330,10 @@ func TestOutboxRowPerEntry(t *testing.T) {
 	}
 }
 
-// Property: for any sequence of random transfers (including retried keys and
-// transfers that should fail), the ledger agrees with an in-memory model,
-// balances sum to zero, and no protected account is ever negative.
+// Property: for any list of random transfers (including retried keys and
+// transfers that should fail), the ledger gives the same result as a simple
+// in-memory model, balances sum to zero, and no protected account is ever
+// negative.
 func TestLedgerMatchesModel(t *testing.T) {
 	l, _ := testLedger(t)
 	rapid.Check(t, func(rt *rapid.T) {
@@ -368,9 +370,10 @@ func TestLedgerMatchesModel(t *testing.T) {
 					Legs: []ledger.Leg{{AccountID: ids[from], Amount: -amt}, {AccountID: ids[to], Amount: amt}}}
 			}
 
-			// Model: a new request applies iff the payer stays non-negative
-			// (or may go negative); a retry of a success changes nothing; a
-			// retry of a failure is re-evaluated, since failures don't consume keys.
+			// Model: a new request succeeds only if the payer stays at zero or
+			// above (or is allowed to go negative). A retry of a success changes
+			// nothing. A retry of a failure is checked again, because a failure
+			// does not use up the key.
 			var prevOK bool
 			for _, h := range history {
 				if h.req.IdempotencyKey == req.IdempotencyKey && h.ok {

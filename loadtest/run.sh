@@ -5,7 +5,7 @@
 #   KEY=VALUE pairs go to k6 (RATE, DURATION, ...); PRICING_CACHE and LOG_LEVEL also go to fared.
 #   SAVE_LOGS=<file> in the environment keeps fared's log.
 # Builds the binaries, starts ledgerd and fared on the Docker host network
-# (so k6, the servers and Postgres/Redis talk over the same loopback),
+# (so k6, the servers and Postgres/Redis all talk over the same localhost),
 # runs k6, then stops the servers.
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -1,4 +1,4 @@
-// Package db applies the embedded SQL migrations.
+// Package db runs the SQL migrations that are embedded in the binary.
 package db
 
 import (
@@ -18,19 +18,19 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-// advisoryLockID serialises concurrent migrators (several test packages, or
-// several replicas starting at once).
+// advisoryLockID makes migrators run one at a time when several start
+// together (several test packages, or several replicas starting at once).
 const advisoryLockID int64 = 0x1ed6e7
 
-// Migrate applies every migration not yet recorded in schema_migrations, in
-// file-name order, each in its own transaction.
+// Migrate runs every migration that is not yet listed in schema_migrations,
+// in file-name order, each one in its own transaction.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	return MigrateTo(ctx, pool, "")
 }
 
-// MigrateTo is Migrate stopping after the migration whose file name starts
-// with upTo (e.g. "0003"); empty means all. Benchmarks use it to measure a
-// schema before a tuning migration.
+// MigrateTo is Migrate, but it stops after the migration whose file name
+// starts with upTo (e.g. "0003"). Empty means run all. Benchmarks use it to
+// measure a schema before a tuning migration is applied.
 func MigrateTo(ctx context.Context, pool *pgxpool.Pool, upTo string) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -83,7 +83,7 @@ func MigrateTo(ctx context.Context, pool *pgxpool.Pool, upTo string) error {
 		if err != nil {
 			return err
 		}
-		// No arguments, so pgx uses the simple protocol and multi-statement files work.
+		// No arguments, so pgx uses the simple protocol, and files with many statements work.
 		if _, err := tx.Exec(ctx, string(body)); err != nil {
 			_ = tx.Rollback(ctx)
 			return fmt.Errorf("migration %s: %w", version, err)
@@ -99,12 +99,13 @@ func MigrateTo(ctx context.Context, pool *pgxpool.Pool, upTo string) error {
 	return nil
 }
 
-// lock takes the migration lock by polling pg_try_advisory_lock rather than
-// blocking in pg_advisory_lock. A blocked statement keeps its snapshot open,
-// and CREATE INDEX CONCURRENTLY in the lock holder waits for every older
-// snapshot to go away: holder and waiter would wait for each other until
-// Postgres cancels one as a deadlock (TestConcurrentMigratorsOnEmptyDatabase).
-// Between polls a waiter holds no snapshot.
+// lock takes the migration lock by calling pg_try_advisory_lock again and
+// again, instead of waiting inside pg_advisory_lock. A statement that is
+// waiting keeps its snapshot open. CREATE INDEX CONCURRENTLY (run by the lock
+// holder) waits until every older snapshot is gone. So the holder and the
+// waiter would wait for each other, until Postgres cancels one of them as a
+// deadlock (TestConcurrentMigratorsOnEmptyDatabase). Between tries, a waiter
+// holds no snapshot.
 func lock(ctx context.Context, conn *pgx.Conn) error {
 	for {
 		var got bool
@@ -122,18 +123,19 @@ func lock(ctx context.Context, conn *pgx.Conn) error {
 	}
 }
 
-// noTxMarker on a migration's first line runs it outside a transaction, one
-// statement at a time. Needed for CREATE INDEX CONCURRENTLY, which builds an
-// index without blocking writes but cannot run in a transaction. Such
-// migrations must be idempotent (IF [NOT] EXISTS): if one fails halfway it is
-// simply re-run. Statements are split on lines ending in ";", so they must
-// not contain function bodies.
+// noTxMarker on a migration's first line makes it run outside a transaction,
+// one statement at a time. We need this for CREATE INDEX CONCURRENTLY: it
+// builds an index without blocking writes, but it cannot run in a
+// transaction. Such migrations must be idempotent (IF [NOT] EXISTS): if one
+// fails halfway, we just run it again. Statements are split at lines that end
+// in ";", so they must not contain function bodies.
 const noTxMarker = "-- migrate:no-transaction"
 
 func applyNoTx(ctx context.Context, conn *pgx.Conn, version, body string) error {
-	// A failed concurrent build leaves an INVALID index that IF NOT EXISTS
-	// would then skip forever. Refuse to run (or record) the migration while
-	// one exists; the operator drops it and the migration builds it again.
+	// A failed concurrent build leaves an INVALID index, and IF NOT EXISTS
+	// would then skip it forever. So we refuse to run (or record) the
+	// migration while such an index exists. The operator drops it, and the
+	// migration builds it again.
 	if err := noInvalidIndexes(ctx, conn, version); err != nil {
 		return err
 	}

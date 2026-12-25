@@ -1,6 +1,6 @@
 // Package grpcapi serves FareService and PaymentsService over gRPC. The REST
-// API is grpc-gateway in front of the same server (see cmd/fared), so both
-// share validation, error mapping and interceptors.
+// API is grpc-gateway placed in front of the same server (see cmd/fared), so
+// both APIs use the same validation, error mapping and interceptors.
 package grpcapi
 
 import (
@@ -42,9 +42,10 @@ func (s *Server) Register(g *grpc.Server) {
 
 // ---------------------------------------------------------------- errors
 
-// errorMap: domain error -> gRPC code + machine-readable reason. The gateway
-// turns codes into HTTP statuses (InvalidArgument/FailedPrecondition 400,
-// NotFound 404, AlreadyExists 409) and includes the reason in the body.
+// errorMap maps each of our errors to a gRPC code and a reason string that
+// programs can read. The gateway turns codes into HTTP statuses
+// (InvalidArgument/FailedPrecondition 400, NotFound 404, AlreadyExists 409)
+// and puts the reason in the body.
 var errorMap = []struct {
 	err    error
 	code   codes.Code
@@ -91,7 +92,8 @@ func toStatus(err error) error {
 	return err // unmapped: the interceptor logs it and returns Internal
 }
 
-// Interceptor logs every call and hides unmapped (internal) error text.
+// Interceptor logs every call. For errors not in errorMap (internal errors)
+// it hides the error text from the caller.
 func Interceptor(log *slog.Logger) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
 		start := time.Now()

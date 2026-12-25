@@ -66,8 +66,9 @@ func run(log *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 	}
-	// Drain in-flight requests; a request cut off mid-transfer is safe anyway,
-	// because its DB transaction rolls back and the client retries with its key.
+	// Let running requests finish first. A request cut off in the middle of a
+	// transfer is still safe: its DB transaction rolls back and the client
+	// retries with its idempotency key.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	log.Info("shutting down")

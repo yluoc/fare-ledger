@@ -1,8 +1,8 @@
--- Fare service and payments.
+-- Tables for the fare service and payments.
 
--- Hold accounts: authorized-but-not-captured money. One per wallet (not one
--- shared account) so authorizations for different riders never contend on
--- the same locked ledger row.
+-- Hold accounts keep money that is authorized but not captured yet. There is
+-- one per wallet, not one shared account. This way, authorizations for
+-- different riders never wait on the same locked ledger row.
 ALTER TABLE accounts DROP CONSTRAINT accounts_kind_check;
 ALTER TABLE accounts ADD CONSTRAINT accounts_kind_check CHECK (kind IN (
     'rider_wallet', 'rider_hold', 'driver_payable', 'platform_revenue',
@@ -13,14 +13,14 @@ CREATE TABLE wallet_holds (
     hold_account_id   uuid NOT NULL UNIQUE REFERENCES accounts (id)
 );
 
--- Platform-owned accounts looked up by name, e.g. 'platform_revenue:USD'.
+-- Accounts owned by the platform, found by name, e.g. 'platform_revenue:USD'.
 CREATE TABLE system_accounts (
     name       text PRIMARY KEY,
     account_id uuid NOT NULL UNIQUE REFERENCES accounts (id)
 );
 
--- Versioned pricing rules. A change is a new version; old versions stay, so
--- every charge can say exactly which rule priced it.
+-- Pricing rules with versions. A change adds a new version, and old versions
+-- are kept. So for every charge we can tell exactly which rule set its price.
 CREATE TABLE pricing_rules (
     region         text        NOT NULL,
     version        int         NOT NULL CHECK (version > 0),
@@ -43,8 +43,8 @@ CREATE TRIGGER pricing_rules_append_only
 
 CREATE TABLE promos (
     code            text        PRIMARY KEY,
-    -- Below 100%, so a rider always pays at least one minor unit and every
-    -- charge has a non-zero hold.
+    -- Always below 100%. So a rider always pays at least one minor unit, and
+    -- every charge has a hold that is not zero.
     percent_off_bps int         NOT NULL CHECK (percent_off_bps BETWEEN 1 AND 9999),
     max_discount    bigint      NOT NULL CHECK (max_discount > 0),
     currency        char(3)     NOT NULL,
@@ -53,7 +53,8 @@ CREATE TABLE promos (
     created_at      timestamptz NOT NULL DEFAULT now()
 );
 
--- Fare services LISTEN on this channel and reload their in-process cache.
+-- Fare services LISTEN on this channel. When a message comes, they reload
+-- the cache they keep in memory.
 CREATE FUNCTION notify_pricing_changed() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -70,7 +71,8 @@ CREATE TABLE charges (
     id                uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     idempotency_key   text        NOT NULL UNIQUE,
     request_hash      bytea       NOT NULL,
-    -- One charge per quote, however many idempotency keys a client invents.
+    -- Only one charge per quote, even if a client sends many different
+    -- idempotency keys.
     quote_id          text        NOT NULL UNIQUE,
     rider_id          text        NOT NULL,
     wallet_account_id uuid        NOT NULL REFERENCES accounts (id),
@@ -110,7 +112,8 @@ CREATE TABLE refunds (
 
 CREATE INDEX refunds_charge_idx ON refunds (charge_id);
 
--- One redemption per rider per promo. Deleted when the charge is voided.
+-- A rider can use each promo only once (one row per rider per promo). The
+-- row is deleted when the charge is voided.
 CREATE TABLE promo_redemptions (
     promo_code text        NOT NULL REFERENCES promos (code),
     rider_id   text        NOT NULL,

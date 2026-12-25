@@ -17,8 +17,8 @@ import (
 	"fareledger/internal/projector"
 )
 
-// TestApplyBatchDeduplicates feeds duplicates within one batch and across
-// batches and checks each entry counts exactly once.
+// TestApplyBatchDeduplicates sends duplicates inside one batch and across
+// batches, and checks that each entry counts exactly once.
 func TestApplyBatchDeduplicates(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -36,7 +36,7 @@ func TestApplyBatchDeduplicates(t *testing.T) {
 	p := projector.New(pool, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	a, b := newUUID(), newUUID()
-	base := 1<<50 + rand.Int64N(1<<40) // IDs no real ledger entry uses
+	base := 1<<50 + rand.Int64N(1<<40) // IDs that no real ledger entry uses
 	ev := func(i int64, acct string, amt int64) *ledgerv1.EntryPosted {
 		return &ledgerv1.EntryPosted{EntryId: base + i, AccountId: acct, Amount: amt}
 	}

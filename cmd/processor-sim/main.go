@@ -1,11 +1,13 @@
-// Command processor-sim writes the simulated processor's settlement file for
-// one date, from the ledger's processor-facing movements, with
-// discrepancies injected (see internal/recon/procsim).
+// Command processor-sim writes the settlement file of a fake (simulated)
+// payment processor for one date. It builds it from the ledger's money
+// movements to and from the processor, and adds some mismatches on purpose
+// (see internal/recon/procsim).
 //
 //	processor-sim -date 2026-12-15 -dir out/recon/feeds
 //
-// writes out/recon/feeds/settlement-2026-12-15.csv and the answer key
-// out/recon/feeds/settlement-2026-12-15.truth.json. Env: DATABASE_URL.
+// writes out/recon/feeds/settlement-2026-12-15.csv and the answer key (the
+// list of mismatches it added) out/recon/feeds/settlement-2026-12-15.truth.json.
+// Env: DATABASE_URL.
 package main
 
 import (

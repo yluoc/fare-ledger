@@ -1,13 +1,33 @@
 # fare-wallet-ledger
 
-A ride-hailing fare and payments backend in Go. It has:
+This is the backend for fares and payments in a ride-hailing app. It is written in Go. It has two parts:
 
 - versioned pricing with live surge;
+  - Versioned pricing: each change to the price rules is saved as a new version.
+  - Surge: prices go up when demand is high.
 - a charge lifecycle (authorize, capture, void, refund, payout) over gRPC and REST.
+  - Charge lifecycle: the steps one payment goes through.
+  - Authorize: hold the money. Capture: take the held money. Void: cancel the hold.
+  - Refund: give money back. Payout: pay the driver.
 
-Both run on a double-entry wallet ledger in Postgres. Writes are idempotent and
-history is append-only. Events go to Kafka through a transactional outbox, as
-Protobuf registered in a schema registry.
+Both parts use one wallet ledger. The ledger is stored in Postgres.
+
+- The ledger is **double-entry**. Every money movement is written as two or more
+  lines that add up to zero. Money leaves one account and enters another.
+- Writes are **idempotent**. Sending the same request twice has the same effect
+  as sending it once.
+- History is **append-only**. We only add new rows. We never change or delete old rows.
+
+Events go to **Kafka** (a message system that other services read from).
+They go through a **transactional outbox**:
+
+- The service writes the event into an "outbox" table in the database.
+- It does this in the same database transaction as the money change.
+- So the event is saved if and only if the money change is saved.
+- A separate process then sends the saved events to Kafka.
+
+Events are encoded as **Protobuf** (a compact binary format). Their formats are
+registered in a **schema registry** (a service that stores the allowed message formats).
 
 ## Docs
 
@@ -18,26 +38,57 @@ Protobuf registered in a schema registry.
 | [docs/chaos.md](docs/chaos.md) | fault injection (SIGKILL, DB freeze, failover, Kafka kill) and the five bugs it found |
 | [docs/reconciliation.md](docs/reconciliation.md) | nightly matching against a simulated processor file, drift, auto-filed issues |
 
-## Headline numbers
+Some words in this table:
 
-One laptop (Ryzen 9 7845HX, 16 GB, Docker Desktop on WSL2), with k6 on the
-same machine.
+- **Invariant:** a rule that must always be true. For example, "all entries add up to zero".
+- **Trade-off:** a choice where you gain one thing and lose another.
+- **State machine:** a fixed list of states, and the allowed moves between them.
+- **k6:** a load-testing tool. It sends many requests per second.
+- **Fault injection:** breaking things on purpose (killing processes, freezing the database) to see what happens.
+- **Failover:** when the main database dies, a backup database takes its place.
+- **Reconciliation:** comparing our records with the payment processor's records, to find differences.
 
-- **Queries at 50M entries.** The `platform_revenue` balance dropped from 1,272 ms to 0.02 ms, using a covering index and balance checkpoints. One day's totals dropped from 859 ms to 51 ms (BRIN). Monthly partitioning was measured and rejected.
+## Main numbers
+
+All numbers come from one laptop (Ryzen 9 7845HX, 16 GB, Docker Desktop on WSL2).
+k6 ran on the same machine.
+
+- **Queries at 50M entries.**
+  - The `platform_revenue` balance query went from 1,272 ms to 0.02 ms.
+  - This used a covering index and balance checkpoints.
+    - Covering index: an index that holds every column the query needs, so the table itself is not read.
+    - Balance checkpoint: a saved balance at a point in time. Later we only add the entries after it.
+  - One day's totals went from 859 ms to 51 ms. This used a **BRIN** index (a very small index that stores the value range of each block of rows).
+  - Monthly partitioning (splitting the table into one table per month) was measured and rejected.
 - **Trips** (quote → authorize → capture).
-  - With one revenue account: saturated at ~170/s, because of a hot row lock.
-  - With 16 shards: 800/s at p99 ~21 ms. The ceiling is ~1,390/s; it has not been profiled.
-- **Quotes** at 1000/s: p50/p99 were 0.87/2.86 ms with the in-process rule cache and 1.00/4.07 ms without it. From 2000/s up, p99 is 17–30 ms. The time is spent outside the handler, and this is still open.
-- **Chaos.** 24 retrying clients ran trips while faults were injected.
-  - With sync replication and a durable broker, every run passed every invariant: no double charges, no lost acknowledgements, books balanced.
-  - Async replication lost 1,431 acknowledged operations in one failover.
-- **Reconciliation.** Six nights on the 50M database. All 311 injected breaks were found, with no false positives, at ~3 s per night.
+  - With one revenue account: it hit its limit at ~170/s. The cause was a **hot row lock**: every trip had to lock the same database row, so trips waited in line.
+  - With 16 shards (the revenue account split into 16 accounts): 800/s at p99 ~21 ms.
+    - **p99:** 99% of requests were faster than this time.
+  - The top limit is ~1,390/s. We have not profiled it yet (measured where the time goes).
+- **Quotes** at 1000/s:
+  - With the in-process rule cache: p50/p99 were 0.87/2.86 ms.
+  - Without it: 1.00/4.07 ms.
+  - From 2000/s and up, p99 is 17–30 ms.
+  - The time is spent outside the handler (the function that handles the request). We have not solved this yet.
+- **Chaos.** 24 clients ran trips while we broke things. The clients retry when a call fails.
+  - With sync replication and a durable broker, every run passed every invariant:
+    - **Sync (synchronous) replication:** the database waits until the backup copy also has the write before it says "done".
+    - **Durable broker:** Kafka saves messages to disk before it says "received".
+    - Results: no double charges, no lost acknowledgements, and the books balanced.
+    - **Acknowledgement:** the server told the client "success".
+  - **Async (asynchronous) replication** (the database says "done" before the backup has the write) lost 1,431 acknowledged operations in one failover.
+- **Reconciliation.** We ran it for six nights on the 50M database.
+  - It found all 311 breaks (differences) we added on purpose.
+  - It had no false positives (it never reported a difference that was not real).
+  - It took ~3 s per night.
 
 ## Run it
 
-Needs Docker only. Go runs in a container; with a local Go 1.26+, prefix
-commands with `GO=go`. Generated output (benchmarks, load tests, chaos,
-reconciliation) goes to `out/`, which is gitignored.
+You only need Docker. Go runs inside a container. If you have Go 1.26+ installed
+locally, put `GO=go` in front of the commands.
+
+Generated output (benchmarks, load tests, chaos, reconciliation) goes to `out/`.
+Git ignores this folder.
 
 ```sh
 make test       # Postgres, Redpanda and Redis in Docker; all tests with -race
@@ -53,8 +104,11 @@ make recon DATE=2026-12-15
 make recon-bench   # reconcile 6 days of the 50M benchmark database
 ```
 
-The commands below show idempotency: sending the same request again returns
-200 with `Idempotent-Replayed: true`, and the balance stays at 1500.
+The commands below show idempotency.
+
+- Send the same request again.
+- It returns 200 with `Idempotent-Replayed: true`.
+- The balance stays at 1500. The money was not added twice.
 
 ```sh
 W=$(curl -s -XPOST localhost:8080/v1/accounts -d '{"kind":"rider_wallet","currency":"USD"}' | jq -r .id)
@@ -85,10 +139,17 @@ loadtest/       k6 scenarios
 chaos/          primary+standby stack and fault script
 ```
 
-## How correctness is tested
+Some words in this layout:
 
-The tests run against real Postgres and Redpanda, with the race detector. The
-key ones:
+- **Relay:** the process that reads the outbox table and sends events to Kafka.
+- **Projector:** the process that reads events from Kafka and keeps a balance table up to date.
+- **Advisory lock:** a lock in Postgres that the app chooses to use. Postgres does not lock any table by itself here.
+
+## How we test that it is correct
+
+The tests run against real Postgres and Redpanda (a Kafka-compatible message system).
+They run with the Go race detector (a tool that finds code where two threads touch the same data unsafely).
+The most important tests:
 
 | Test | Claim |
 |---|---|
@@ -102,35 +163,47 @@ key ones:
 | `TestCheckpointDuringInFlightTransfer` | a checkpoint taken during an uncommitted transfer loses nothing |
 | `TestMatchFindsExactlyWhatWasInjected` | property test: reconciliation finds exactly the injected discrepancies |
 
-**Mutation checks.** For ten of the safety mechanisms, I removed the mechanism
-on purpose and saw a test fail, then put it back. The mechanisms include:
+Some words in this table:
+
+- **Property test:** the test makes many random inputs and checks that a rule holds for all of them.
+- **Absorbed:** the projector receives the duplicate events and safely ignores the extra copies.
+- **Terminal state:** a final state. The charge cannot move after it.
+
+**Mutation checks.** I did this for ten of the safety mechanisms:
+
+1. I removed the mechanism on purpose.
+2. I saw a test fail.
+3. I put the mechanism back.
+
+The mechanisms include:
 
 - the account row lock;
 - shard locks in the relay;
-- projector dedup;
+- projector dedup (removing duplicate events);
 - the charge row lock;
 - the checkpoint boundary;
 - the migration lock.
 
-For example, without the account lock, 52–54 of the 100 spends succeed
-instead of 33.
+For example, without the account lock, 52–54 of the 100 spends succeed.
+The correct number is 33.
 
 ## Use of AI tools
 
-Claude Code wrote the first versions of every milestone. They were verified in
+Claude Code wrote the first version of every milestone. Each version was checked in
 these ways:
 
-- by the integration tests and mutation checks above;
-- by manual runs against the live services;
-- for benchmarks, by numbers taken from the tools' own output and checked against plan changes;
-- for chaos, by a failing run before each fix and a re-run after it;
-- for reconciliation, against the simulator's answer key.
+- with the integration tests and mutation checks above;
+- by running the live services by hand;
+- for benchmarks: the numbers come from the tools' own output. They were also checked against changes in the query plan;
+- for chaos: each fix had a failing run before it and a passing re-run after it;
+- for reconciliation: the results were compared with the simulator's answer key.
 
-Two AI-proposed explanations were tested and rejected:
+The AI suggested two explanations. Both were tested and rejected:
 
-- request logging as the cause of the quote p99 tail;
-- a first checkpoint design whose correctness argument was wrong.
+- that request logging caused the slow quote p99 tail;
+- a first checkpoint design. Its argument for why it was correct was wrong.
 
-A harness bug, where the chaos script restarted the killed primary, was caught
-by checking which node the verifier read. It was not taken as proof that
-"sync replication loses data".
+There was also a bug in the test harness (the test setup scripts).
+The chaos script restarted the primary database that we had killed.
+This was caught by checking which database node the verifier read from.
+It was not taken as proof that "sync replication loses data".

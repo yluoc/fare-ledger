@@ -1,14 +1,16 @@
-// Command reconcile runs the nightly reconciliation for one business date
-// (default: yesterday, UTC).
+// Command reconcile runs the nightly reconciliation (checking our ledger
+// against the processor's settlement file) for one business date (default:
+// yesterday, UTC).
 //
 //	reconcile -date 2026-12-15 -feeds out/recon/feeds -reports out/recon/reports
 //
-// It reads <feeds>/settlement-<date>.csv, reconciles, writes
-// <reports>/recon-<date>.{md,json}, and files an issue when something needs a
-// person: with GITHUB_REPO and GITHUB_TOKEN set, on GitHub; otherwise as a
-// Markdown file in ISSUE_DIR (default <reports>/issues). Exit status 0 means
-// nothing needs attention, 3 that an issue was filed. Run it from cron or a
-// Kubernetes CronJob after the processor's file lands (docs/reconciliation.md).
+// It reads <feeds>/settlement-<date>.csv, compares it with the ledger, writes
+// <reports>/recon-<date>.{md,json}, and opens an issue when a person needs to
+// look. With GITHUB_REPO and GITHUB_TOKEN set, the issue goes to GitHub;
+// otherwise it is a Markdown file in ISSUE_DIR (default <reports>/issues).
+// Exit status 0 means nothing needs attention; 3 means an issue was opened.
+// Run it from cron or a Kubernetes CronJob after the processor's file
+// arrives (docs/reconciliation.md).
 //
 // Env: DATABASE_URL.
 package main
@@ -59,8 +61,9 @@ func run() (int, error) {
 		return 0, err
 	}
 
-	// A missing file is an error, not an empty day: reconciling against
-	// nothing would turn every movement into a break two days later.
+	// A missing file is an error, not an empty day. If we compared against
+	// nothing, every money movement would become a break (a mismatch) two
+	// days later.
 	f, err := os.Open(filepath.Join(*feeds, "settlement-"+*dateS+".csv"))
 	if err != nil {
 		return 0, err

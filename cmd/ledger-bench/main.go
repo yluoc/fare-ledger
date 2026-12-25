@@ -1,5 +1,6 @@
-// Command ledger-bench seeds a benchmark database with tens of millions of
-// ledger entries and measures the hot queries with EXPLAIN ANALYZE.
+// Command ledger-bench fills a benchmark database with tens of millions of
+// ledger entries and measures the most-used (hot) queries with EXPLAIN
+// ANALYZE.
 //
 //	ledger-bench seed      -entries 50000000   # schema up to 0003, bulk load
 //	ledger-bench explain   -label baseline     # measure
@@ -9,8 +10,8 @@
 //	ledger-bench partition                     # copy into monthly partitions
 //	ledger-bench explain   -label partitioned -table entries_by_month
 //
-// Point BENCH_DATABASE_URL at a dedicated database: seeding drops indexes and
-// loads with triggers off.
+// Point BENCH_DATABASE_URL at a separate database used only for this: seeding
+// drops indexes and loads data with triggers turned off.
 package main
 
 import (
@@ -101,7 +102,7 @@ func seed(ctx context.Context, dsn string, args []string) error {
 		return err
 	}
 	// Bulk load: skip triggers (balance check, append-only) and FK checks.
-	// The generator only emits balanced transactions; verified at the end.
+	// The generator only makes balanced transactions; this is checked at the end.
 	cfg.ConnConfig.RuntimeParams["session_replication_role"] = "replica"
 	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "off"
 	cfg.MaxConns = 2
@@ -122,8 +123,9 @@ func seed(ctx context.Context, dsn string, args []string) error {
 		return errors.New("entries is not empty: seed a fresh database")
 	}
 
-	// Account IDs are derived (md5 of a name) so the generator can reference
-	// them without a lookup: rider n = md5('r' || n), driver n = md5('d' || n).
+	// Account IDs are built from a name (md5 of the name), so the generator can
+	// use them without looking them up: rider n = md5('r' || n), driver n =
+	// md5('d' || n).
 	if err := exec(ctx, pool, "accounts", fmt.Sprintf(`
 		INSERT INTO accounts (id, kind, currency, allow_negative)
 		SELECT md5('r' || n)::uuid, 'rider_wallet', 'USD', false FROM generate_series(0, %d) n
@@ -134,8 +136,8 @@ func seed(ctx context.Context, dsn string, args []string) error {
 		return err
 	}
 
-	// Load without secondary indexes, then build them once: far faster than
-	// maintaining random-key btrees row by row.
+	// Load without secondary indexes, then build them once at the end. This is
+	// much faster than updating btrees with random keys row by row.
 	for _, idx := range []string{"entries_account_id_idx", "entries_transaction_id_idx"} {
 		if err := exec(ctx, pool, "drop "+idx, "DROP INDEX IF EXISTS "+idx); err != nil {
 			return err
@@ -147,9 +149,9 @@ func seed(ctx context.Context, dsn string, args []string) error {
 	first := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -*days)
 	log.Printf("seeding %d events (~%d entries) over %d days from %s", events, *target, *days, first.Format("2006-01-02"))
 
-	// Riders and drivers are picked with skew (random()^k): a few heavy
-	// accounts with thousands of entries, a long tail with a handful.
-	// IDs are appended in time order, as in production.
+	// Riders and drivers are picked unevenly (random()^k): a few busy accounts
+	// have thousands of entries, and many accounts have only a few.
+	// IDs are added in time order, as in production.
 	const daySQL = `
 		WITH ev AS MATERIALIZED (
 			SELECT g,
@@ -241,8 +243,8 @@ func reportSizes(ctx context.Context, pool *pgxpool.Pool) error {
 func checkpoints(ctx context.Context, dsn string) error {
 	return withPool(ctx, dsn, func(p *pgxpool.Pool) error {
 		start := time.Now()
-		// One pass for the initial build; afterwards cmd/ledger-maint keeps
-		// hot accounts current incrementally.
+		// One pass for the first build. After that, cmd/ledger-maint keeps busy
+		// accounts up to date, a little at a time.
 		n, err := ledger.New(p).RefreshHotCheckpoints(ctx, 1000)
 		if err != nil {
 			return err
@@ -292,7 +294,7 @@ func partition(ctx context.Context, dsn string) error {
 
 type benchQuery struct {
 	Name, What string
-	SQL        string // {entries} is replaced by the table under test
+	SQL        string // {entries} is replaced by the table being tested
 	TunedSQL   string // replaces SQL once balance_checkpoints exists
 	Args       func(p params) []any
 }
@@ -330,8 +332,8 @@ var queries = []benchQuery{
 		SQL: `SELECT t.kind, count(*), sum(e.amount) FILTER (WHERE e.amount > 0)
 			FROM {entries} e JOIN transactions t ON t.id = e.transaction_id
 			WHERE e.created_at >= $1 AND e.created_at < $2 GROUP BY t.kind`,
-		// Entries share their transaction's created_at, so both sides can be
-		// range-filtered (BRIN on each) and hash-joined.
+		// Entries have the same created_at as their transaction, so both tables
+		// can be filtered by time range (BRIN index on each) and hash-joined.
 		TunedSQL: `SELECT t.kind, count(*), sum(e.amount) FILTER (WHERE e.amount > 0)
 			FROM {entries} e JOIN transactions t ON t.id = e.transaction_id AND t.created_at = e.created_at
 			WHERE e.created_at >= $1 AND e.created_at < $2
@@ -401,8 +403,9 @@ func explain(ctx context.Context, dsn string, args []string) error {
 	})
 }
 
-// pickParams chooses the accounts the queries run against. The seeder's
-// skew makes rider 0 the heaviest; typical accounts are the median.
+// pickParams chooses the accounts the queries run against. The seeder
+// picks accounts unevenly, so rider 0 has the most entries; a typical
+// account is the median.
 func pickParams(ctx context.Context, pool *pgxpool.Pool, table string) (params, error) {
 	var p params
 	if err := pool.QueryRow(ctx, `SELECT md5('platform_revenue')::uuid::text, md5('r' || 0)::uuid::text,

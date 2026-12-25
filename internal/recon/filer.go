@@ -24,8 +24,8 @@ type Filer interface {
 	File(ctx context.Context, is Issue) (string, error)
 }
 
-// DirFiler writes each issue as a Markdown file: the default, and what the
-// tests and the demo use.
+// DirFiler writes each issue as a Markdown file. It is the default, and the
+// tests and the demo use it.
 type DirFiler struct{ Dir string }
 
 func (f DirFiler) File(_ context.Context, is Issue) (string, error) {

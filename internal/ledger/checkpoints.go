@@ -6,34 +6,37 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RefreshCheckpoint folds the account's entries since its last checkpoint
-// into the checkpoint, so later balance reads only sum the short tail.
+// RefreshCheckpoint adds the account's entries since its last checkpoint
+// into the checkpoint. After that, a balance read only needs to sum the short
+// tail (the entries after the checkpoint).
 //
-// The danger with checkpoints: entry IDs are assigned at INSERT, not COMMIT.
-// If an entry with id 100 could commit after entry 105 of the same account,
-// a checkpoint taken in between (last_entry_id = 105) would leave entry 100
-// below the checkpoint and outside every tail, lost from the balance forever.
+// The danger with checkpoints: an entry gets its ID at INSERT, not at COMMIT.
+// Suppose entry 100 could commit after entry 105 of the same account. Then a
+// checkpoint taken between the two (last_entry_id = 105) would leave entry 100
+// below the checkpoint and outside every tail. It would be missing from the
+// balance forever.
 //
-// That cannot happen here, for two reasons that must both stay true:
+// That cannot happen here, because of two facts. Both must stay true:
 //  1. Post locks every account it writes (FOR NO KEY UPDATE) until it commits, so
-//     writes to one account are serialised: each starts after the previous
-//     one committed.
+//     writes to one account run one at a time: each one starts only after
+//     the previous one has committed.
 //  2. entries.id comes from an identity sequence with CACHE 1, so IDs are
-//     handed out in real time order across all sessions. (With CACHE n, each
-//     session pre-allocates a block and a later insert can get a lower ID.)
+//     given out in real time order across all sessions. (With CACHE n, each
+//     session takes a block of IDs ahead of time, so a later insert can get
+//     a lower ID.)
 //
-// So an account's entry IDs increase in commit order, and when the
-// checkpointer sees committed entries up to N, every entry of that account
-// with an ID below N is already committed. No lock is needed, which keeps
-// the checkpointer off the hot accounts' write path.
+// So an account's entry IDs go up in commit order. When the checkpointer
+// sees committed entries up to N, every entry of that account with an ID
+// below N is already committed. No lock is needed, so the checkpointer does
+// not slow down writes to the hot (busy) accounts.
 // TestEntriesSequenceIsUncached and TestCheckpointDuringInFlightTransfer
-// guard both facts.
+// check both facts.
 func (l *Ledger) RefreshCheckpoint(ctx context.Context, accountID string) error {
 	if _, err := l.GetAccount(ctx, accountID); err != nil {
 		return err
 	}
-	// Concurrent refreshes of one account are harmless: each writes a
-	// (last_entry_id, balance) pair that is consistent on its own.
+	// Two refreshes of the same account at the same time do no harm: each
+	// one writes a (last_entry_id, balance) pair that is correct by itself.
 	_, err := l.pool.Exec(ctx, `
 		WITH cp AS (
 			SELECT coalesce(max(last_entry_id), 0) AS last_id,
@@ -58,14 +61,14 @@ func (l *Ledger) RefreshCheckpoint(ctx context.Context, accountID string) error 
 	return err
 }
 
-// RefreshHotCheckpoints refreshes the checkpoints of accounts that received
-// at least minNew entries since the previous call, and returns how many it
-// refreshed. Run it periodically (cmd/ledger-maint).
+// RefreshHotCheckpoints refreshes the checkpoints of accounts that got at
+// least minNew entries since the previous call. It returns how many it
+// refreshed. Run it on a schedule (cmd/ledger-maint).
 //
-// It is a heuristic for choosing accounts, not part of correctness: an
-// account that is skipped just keeps a longer tail. Quiet accounts have short
-// tails anyway; this keeps the hot ones (platform revenue, busy drivers) at
-// a few thousand tail entries instead of millions.
+// It is only a rule of thumb for picking accounts. Correctness does not
+// depend on it: an account that is skipped just keeps a longer tail. Quiet
+// accounts have short tails anyway. This keeps the hot ones (platform
+// revenue, busy drivers) at a few thousand tail entries, not millions.
 func (l *Ledger) RefreshHotCheckpoints(ctx context.Context, minNew int64) (int, error) {
 	var from, to int64
 	if err := l.pool.QueryRow(ctx, `

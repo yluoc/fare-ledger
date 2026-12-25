@@ -16,7 +16,7 @@ var day0 = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
 func day(n int) time.Time { return day0.AddDate(0, 0, n) }
 
-// mem is an in-memory stand-in for recon_items, applying the job's steps
+// mem is an in-memory replacement for recon_items. It runs the job's steps
 // (load, match the groups with unmatched items, apply) without a database.
 type mem struct {
 	items  []recon.Item
@@ -145,10 +145,11 @@ func TestMatchCases(t *testing.T) {
 	}
 }
 
-// TestMatchFindsExactlyWhatWasInjected: random ledger days, settlement files
-// from the simulator with random discrepancy rates, the job's steps run day
-// by day, then a few empty days so everything ages out. The breaks must be
-// exactly the simulator's answer key, and late settlements none of them.
+// TestMatchFindsExactlyWhatWasInjected: we make random ledger days, and
+// settlement files from the simulator with random discrepancy rates. We run
+// the job's steps day by day, then a few empty days so every item gets past
+// its grace period. The breaks must be exactly the simulator's answer key,
+// and no late settlement may be a break.
 func TestMatchFindsExactlyWhatWasInjected(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		cfg := procsim.Config{

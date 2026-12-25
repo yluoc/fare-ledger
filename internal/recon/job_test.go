@@ -23,9 +23,9 @@ import (
 	"fareledger/internal/recon/procsim"
 )
 
-// freshDB creates an empty, migrated database for one test: reconciliation
+// freshDB creates an empty, migrated database for one test. Reconciliation
 // looks at every processor_clearing account, so it can't share a database
-// with tests that post top-ups concurrently.
+// with tests that post top-ups at the same time.
 func freshDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := os.Getenv("DATABASE_URL")
@@ -83,8 +83,9 @@ func (w *world) account(kind string, neg bool) string {
 	return a.ID
 }
 
-// activity posts top-ups (processor collects for us) and payouts (we pay out
-// through the processor), the two kinds of processor-facing movement.
+// activity posts top-ups (the processor collects money for us) and payouts
+// (we pay out through the processor). These are the two kinds of movement
+// that go through the processor.
 func (w *world) activity(n int) {
 	for range n {
 		w.n++
@@ -129,9 +130,10 @@ func TestJobAcrossDays(t *testing.T) {
 	w.platform = w.account(ledger.KindPlatformRevenue, true)
 	w.activity(400)
 
-	// Everything is posted today (the ledger stamps now()), so "today" is
-	// business day 0 and the following days have no new movements: enough
-	// to see late settlements arrive and unmatched items age into breaks.
+	// Everything is posted today (the ledger uses now() as the time), so
+	// "today" is business day 0, and the next days have no new movements.
+	// That is enough to see late settlements arrive, and unmatched items get
+	// old and become breaks.
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	cfg := procsim.Config{Seed: 7, Missing: 0.02, Mismatch: 0.02, Duplicate: 0.02, Late: 0.1,
 		Chargeback: 0.02, Extra: 0.02}
@@ -166,7 +168,7 @@ func TestJobAcrossDays(t *testing.T) {
 				want[a.Key+" "+a.Break] = true
 			}
 		}
-		// Round-trip through the CSV format, as production does.
+		// Write to CSV and read it back, like production does.
 		var buf bytes.Buffer
 		if err := recon.WriteFeed(&buf, feed); err != nil {
 			t.Fatal(err)
@@ -212,7 +214,7 @@ func TestJobAcrossDays(t *testing.T) {
 		}
 	}
 
-	// Re-running a day changes nothing and files nothing new.
+	// Running a day again changes nothing and files no new issue.
 	filed, _ := os.ReadDir(issues)
 	again, err := job.Run(ctx, today.AddDate(0, 0, 3), feeds[3])
 	if err != nil {
@@ -224,8 +226,9 @@ func TestJobAcrossDays(t *testing.T) {
 	if after, _ := os.ReadDir(issues); len(after) != len(filed) {
 		t.Fatalf("re-run filed again: %d issues, was %d", len(after), len(filed))
 	}
-	// Day 0 found immediate breaks (mismatches, duplicates, chargebacks) and
-	// day 3 the aged ones: both filed; days 1-2 may or may not have.
+	// Day 0 found the breaks that need no grace period (mismatches,
+	// duplicates, chargebacks), and day 3 found the ones that got too old.
+	// Both days filed an issue. Days 1-2 may or may not have filed one.
 	if reports[0].IssueRef == "" || reports[3].IssueRef == "" {
 		t.Fatalf("issues not filed: day0 %q day3 %q", reports[0].IssueRef, reports[3].IssueRef)
 	}
@@ -234,7 +237,7 @@ func TestJobAcrossDays(t *testing.T) {
 		t.Fatalf("issue does not list the breaks:\n%s", body)
 	}
 
-	// Booking the chargeback reversal resolves its break on the next run.
+	// After we book the chargeback reversal, the next run resolves its break.
 	var cbKey, cbTxn string
 	var cbAmt int64
 	for k := range want {

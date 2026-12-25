@@ -1,6 +1,7 @@
 // Full trips at a fixed rate: quote -> authorize -> capture. Every capture
-// credits the single platform_revenue and promo_expense accounts, which the
-// ledger locks: this scenario measures that hot-account contention.
+// writes to the single platform_revenue and promo_expense accounts, and
+// the ledger locks them. This scenario measures how much captures wait on
+// each other for these busy (hot) accounts.
 import { check } from 'k6';
 import { Trend, Rate } from 'k6/metrics';
 import { FARED, LEDGER, post, mustOK, publishRule, arrivalScenario, summaryTrendStats, summary } from './common.js';

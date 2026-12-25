@@ -1,12 +1,13 @@
-// Package procsim simulates a payment processor's daily settlement file,
-// with discrepancies injected at known rates, plus an answer key of what it
-// injected. Reconciliation tests run the real job on its files and require
-// the job to find exactly the injected discrepancies, no more and no fewer.
+// Package procsim fakes a payment processor's daily settlement file. It adds
+// errors (discrepancies) on purpose at known rates, and also returns an
+// answer key: the list of errors it added. Reconciliation tests run the real
+// job on these files. The job must find exactly the added errors, no more
+// and no fewer.
 //
-// Every decision is a hash of (seed, merchant reference), so generating any
-// day's file gives the same answer as generating them all in order: a
-// settlement that is late on day D shows up in D+1's file however the files
-// are produced.
+// Every decision comes from a hash of (seed, merchant reference). So making
+// one day's file gives the same result as making all files in order: a
+// settlement that is late on day D shows up in the file of D+1, no matter
+// how the files are made.
 package procsim
 
 import (
@@ -21,22 +22,22 @@ import (
 
 type Config struct {
 	Seed uint64
-	// Fraction of ledger movements that, respectively: never settle; settle
+	// Fraction of ledger movements that, in this order: never settle; settle
 	// with a wrong amount; settle twice; settle a day late (not a break);
 	// get charged back (charges only).
 	Missing, Mismatch, Duplicate, Late, Chargeback float64
-	// Settlement rows with no ledger counterpart, as a fraction of the day's
-	// ledger movements.
+	// Settlement rows that have no matching ledger movement, as a fraction of
+	// the day's ledger movements.
 	Extra float64
 }
 
-// Default is roughly one discrepancy of each kind per thousand movements.
+// Default is about one discrepancy of each kind per thousand movements.
 var Default = Config{Seed: 1, Missing: 0.001, Mismatch: 0.001, Duplicate: 0.001,
 	Late: 0.02, Chargeback: 0.0005, Extra: 0.001}
 
 // Anomaly is one entry of the answer key: what the job should report.
 type Anomaly struct {
-	Key   string `json:"key"` // the match key the break will carry
+	Key   string `json:"key"` // the match key the break will have
 	Break string `json:"break"`
 	// For a late settlement: no break, just a match one day later.
 	Late bool `json:"late,omitempty"`
@@ -100,7 +101,8 @@ func Generate(cfg Config, settlementDate time.Time, today, yesterday []recon.Led
 }
 
 // typeOf: a negative clearing amount is money the processor collected for us
-// (a top-up charge); positive is money we sent out through it (a payout).
+// (a top-up charge). A positive one is money we sent out through it (a
+// payout).
 func typeOf(m recon.LedgerMovement) string {
 	if m.Amount < 0 {
 		return "CHARGE"

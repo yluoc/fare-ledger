@@ -1,9 +1,10 @@
 package outbox_test
 
-// Integration tests: need DATABASE_URL, KAFKA_BROKERS and SCHEMA_REGISTRY_URL
-// (see Makefile), skipped otherwise. Each test publishes to its own topic
-// prefix and only checks its own accounts, so leftover outbox rows from other
-// tests or runs are harmless (they get published to this test's topic too).
+// Integration tests: they need DATABASE_URL, KAFKA_BROKERS and
+// SCHEMA_REGISTRY_URL (see Makefile), or they are skipped. Each test publishes
+// to its own topic prefix and only checks its own accounts. So old outbox
+// rows from other tests or runs do no harm (they also get published to this
+// test's topic).
 
 import (
 	"context"
@@ -92,8 +93,9 @@ func (e *env) relay(cfg outbox.Config) *outbox.Relay {
 	return outbox.New(e.pool, e.kafka, e.codec, cfg, quiet)
 }
 
-// workload creates a funded clearing account plus wallets and posts random
-// concurrent transfers between them. It returns all account IDs.
+// workload creates a clearing account with money in it, plus wallets, and
+// posts random transfers between them at the same time. It returns all
+// account IDs.
 func (e *env) workload(t *testing.T, wallets, transfers int) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -137,7 +139,7 @@ func (e *env) workload(t *testing.T, wallets, transfers int) []string {
 	return ids
 }
 
-// drain runs `workers` relays concurrently until none of accounts has pending rows.
+// drain runs `workers` relays at the same time until no account in accounts has pending rows.
 func (e *env) drain(t *testing.T, r *outbox.Relay, workers int, accounts []string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -174,8 +176,8 @@ type seen struct {
 }
 
 // consume reads the topic from the start until it has seen at least `want`
-// events for accounts (duplicates included), then for another short quiet
-// period so trailing duplicates are not missed.
+// events for accounts (duplicates included). Then it keeps reading for a
+// short quiet time, so late duplicates are not missed.
 func (e *env) consume(t *testing.T, accounts []string, want int) []seen {
 	t.Helper()
 	cl, err := kgo.NewClient(kgo.SeedBrokers(e.brokers...),
@@ -235,9 +237,9 @@ func entryIDs(t *testing.T, pool *pgxpool.Pool, accounts []string) map[int64]boo
 	return ids
 }
 
-// Several relay workers publish concurrently; every entry arrives exactly
-// once (no faults injected), each account's events stay on one partition, and
-// arrive in increasing entry_id order.
+// Several relay workers publish at the same time. Every entry arrives exactly
+// once (no faults are injected), each account's events stay on one partition,
+// and they arrive in increasing entry_id order.
 func TestRelayPreservesPerAccountOrder(t *testing.T) {
 	e := setup(t)
 	accounts := e.workload(t, 6, 400)
@@ -275,8 +277,8 @@ func TestRelayPreservesPerAccountOrder(t *testing.T) {
 }
 
 // The relay "crashes" after Kafka acked a batch but before marking it
-// published, so the next run re-sends it. Kafka now holds duplicates; the
-// projector must still end with balances equal to the ledger's.
+// published, so the next run sends it again. Now Kafka has duplicates. The
+// projector must still end with the same balances as the ledger.
 func TestCrashAfterProduceIsAbsorbedByProjector(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -349,8 +351,9 @@ func TestCrashAfterProduceIsAbsorbedByProjector(t *testing.T) {
 		len(want), dups, s.Applied, s.Duplicates)
 }
 
-// The registry refuses a schema that retypes an existing field, so a breaking
-// producer change fails at registration instead of corrupting consumers.
+// The registry refuses a schema that changes the type of an existing field.
+// So a breaking change in the producer fails when the schema is registered,
+// instead of breaking the data that consumers read.
 func TestSchemaRegistryRejectsBreakingChange(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()

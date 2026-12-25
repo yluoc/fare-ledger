@@ -20,8 +20,8 @@ type FeedRow struct {
 	SettlementDate time.Time // the file it is in
 }
 
-// MatchKey is what the row is matched on. A chargeback matches the ledger
-// reversal booked for it, not the original charge.
+// MatchKey is the value the row is matched on. A chargeback matches the
+// ledger reversal that was booked for it, not the original charge.
 func (r FeedRow) MatchKey() string {
 	if r.Type == "CHARGEBACK" {
 		return ChargebackKeyPrefix + r.TxnID
@@ -29,8 +29,8 @@ func (r FeedRow) MatchKey() string {
 	return r.Ref
 }
 
-// ClearingAmount is the row's amount as the matching ledger entry on the
-// processor_clearing account carries it. The ledger books a top-up as
+// ClearingAmount is the row's amount as it appears on the matching ledger
+// entry of the processor_clearing account. The ledger books a top-up as
 // wallet +A, clearing -A, so a CHARGE of A matches -A. A payout is driver -A,
 // clearing +A, so a PAYOUT matches +A. A chargeback takes a charge back, and
 // its reversal (wallet -A, clearing +A) matches +A.
@@ -58,9 +58,9 @@ func WriteFeed(w io.Writer, rows []FeedRow) error {
 	return cw.Error()
 }
 
-// ReadFeed parses a settlement file and rejects it whole if any row is
-// malformed or settles on another date: a half-loaded file would show up as
-// a wave of false missing_in_processor breaks two days later.
+// ReadFeed parses a settlement file. It rejects the whole file if any row is
+// badly formed or has a different settlement date. A file that is only half
+// loaded would cause many false missing_in_processor breaks two days later.
 func ReadFeed(r io.Reader, settlementDate time.Time) ([]FeedRow, error) {
 	cr := csv.NewReader(r)
 	cr.FieldsPerRecord = len(feedHeader)
